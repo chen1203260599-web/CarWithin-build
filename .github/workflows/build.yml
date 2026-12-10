@@ -1,0 +1,56 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 还原 MFi 身份材料
+        run: |
+          set -e
+          mkdir -p b33src/App/BundledIdentity
+          echo "${{ secrets.MFI_IDENTITY_B64 }}" | python3 -c "import base64,sys;sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))" > /tmp/mfi.tgz
+          tar -xzf /tmp/mfi.tgz -C b33src/App/BundledIdentity
+          ls -l b33src/App/BundledIdentity
+
+      - name: 生成工程
+        run: cd b33src && python3 Tools/generate_project.py
+
+      - name: 编译
+        run: |
+          set -e
+          xcodebuild -project b33src/TDSCarKit.xcodeproj -scheme TDSCarKit -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            PRODUCT_BUNDLE_IDENTIFIER=com.chen1203260599.CarWithinPanda \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" build
+
+      - name: 打包
+        run: |
+          set -e
+          APP=build/Build/Products/Release-iphoneos/TDSCarKit.app
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 牛牛助手" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.0.8" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 75" "$APP/Info.plist"
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          rm -rf dist/Payload/TDSCarKit.app/_CodeSignature
+          rm -f dist/Payload/TDSCarKit.app/embedded.mobileprovision
+          strip -x -S dist/Payload/TDSCarKit.app/TDSCarKit
+          codesign --force --sign - --entitlements b33src/Tools/TDSWiFi.entitlements \
+            --identifier com.chen1203260599.CarWithinPanda dist/Payload/TDSCarKit.app
+          (cd dist && zip -qry ../niuniu-v75.ipa Payload)
+          ls -lh niuniu-v75.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: niuniu-v75-ipa
+          path: niuniu-v75.ipa
+          if-no-files-found: error
