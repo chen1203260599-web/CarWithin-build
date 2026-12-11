@@ -128,6 +128,8 @@ final class PxcConnection: @unchecked Sendable {
     private var lastKeyPacket: Data?
     /// 10920 重建后还没送出新的关键帧；这期间不接受 P 帧。
     private var videoNeedsKeyframe = false
+    /// 通道重建后用缓存关键帧顶替的次数（最多两次，避免 27KB 大帧被拉帧节奏放大成洪流）。
+    private var keyframeSubstitutions = 0
     /// 10920 重新回连时通知上层（去要一颗 CarPlay 关键帧）。
     var onVideoReconnect: (() -> Void)?
     private var emptyFrames = 0
@@ -526,7 +528,21 @@ final class PxcConnection: @unchecked Sendable {
                 condition.broadcast()
                 condition.unlock()
                 log("\(dashboard) TCP\(port) 通道断开（仪表会话已关闭），保留控制链路，等车机回连 \(Int(port))")
-                return
+                // 车机很少自己回来（实测 19 秒无动静）；给 0.8 秒窗口，超时就判失败，
+                // 让上层重新探测 10930 —— 一次探测就能把 10920/10921 同时要回来。
+                let deadline = Date().addingTimeInterval(0.8)
+                condition.lock()
+                while !closed, video == nil, Date() < deadline {
+                    _ = condition.wait(until: deadline)
+                }
+                let back = video != nil
+                condition.unlock()
+                if back {
+                    log("\(dashboard) 车机已回连 TCP\(variant.reverseMediaPorts.video)，继续投屏")
+                } else {
+                    log("\(dashboard) 车机 0.8 秒未回连，重新探测 10930")
+                }
+                throw error
             }
             // Sundiro Honda、升仕 150D 与 800MT-X：活动视频/控制链路被对端正常关闭，也等同于会话结束，需要重连。
             let failOnClose = (port == variant.reverseMediaPorts.video && (variant.respondsToEveryPull || (variant == .cfmoto800MTX && isCurrentVideo(socket))))
@@ -1034,12 +1050,21 @@ final class PxcConnection: @unchecked Sendable {
         let needsKey = videoNeedsKeyframe
         let cachedKey = lastKeyPacket
         condition.unlock()
-        if needsKey && !keyframe, let cachedKey {
-            // 通道刚重建，车机的解码器还没有 SPS/PPS：先用上一颗关键帧顶着，绝不递 P 帧。
-            try writeVideo(cachedKey)
+        if needsKey && !keyframe {
+            // 通道刚重建，车机的解码器还没有 SPS/PPS：先用缓存关键帧顶两次，之后丢帧等新 IDR。
+            if let cachedKey, keyframeSubstitutions < 2 {
+                condition.lock(); keyframeSubstitutions += 1; condition.unlock()
+                try writeVideo(cachedKey)
+            }
             return
         }
-        if keyframe { condition.lock(); lastKeyPacket = packet; videoNeedsKeyframe = false; condition.unlock() }
+        if keyframe {
+            condition.lock()
+            lastKeyPacket = packet
+            videoNeedsKeyframe = false
+            keyframeSubstitutions = 0
+            condition.unlock()
+        }
         try writeVideo(packet)
         condition.lock()
         lastPacket = packet
@@ -1071,7 +1096,8 @@ final class PxcConnection: @unchecked Sendable {
         #endif
         condition.lock()
         let sentCount = framesSent
-        let last = lastKeyPacket ?? lastSmallPacket ?? lastPacket
+        // 空窗应答只发小包：大 IDR 按 60 次/秒补位会把车机打爆（27KB × 60 ≈ 13 Mbps）。
+        let last = lastSmallPacket ?? lastPacket
         let black = fallbackFrame
         condition.unlock()
         // 本会话还没送过真实帧时，先用黑场关键帧开局（车机要 IDR 才能起画面）
