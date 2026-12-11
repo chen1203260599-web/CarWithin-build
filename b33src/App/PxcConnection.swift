@@ -517,6 +517,17 @@ final class PxcConnection: @unchecked Sendable {
                 condition.unlock()
                 if !current { return }
             }
+            if variant == .standard, let tailing = error as? TailingError, case .closed = tailing,
+               port == variant.reverseMediaPorts.video || port == variant.reverseMediaPorts.media {
+                // 吉利 EC：车机会单独关掉 10920/10921 而把 10922 留着。熊猫的做法是保留控制链路、
+                // 等车机回连，而不是把整场投屏拆掉（拆掉就会重启 CarPlay，画面黑一段，越修越糟）。
+                condition.lock()
+                if video === socket { video = nil }
+                condition.broadcast()
+                condition.unlock()
+                log("\(dashboard) TCP\(port) 通道断开（仪表会话已关闭），保留控制链路，等车机回连 \(Int(port))")
+                return
+            }
             // Sundiro Honda、升仕 150D 与 800MT-X：活动视频/控制链路被对端正常关闭，也等同于会话结束，需要重连。
             let failOnClose = (port == variant.reverseMediaPorts.video && (variant.respondsToEveryPull || (variant == .cfmoto800MTX && isCurrentVideo(socket))))
                 || (port == Port.control && variant.sendsControlHeartbeat && hasHeartbeat(for: socket))
@@ -952,9 +963,13 @@ final class PxcConnection: @unchecked Sendable {
     func takePulls(limit: Int) throws -> Int {
         condition.lock()
         defer { condition.unlock() }
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(variant == .standard ? 1 : 10)
         while !closed && failure == nil && pendingFrameRequests == 0 {
-            if !condition.wait(until: deadline) { throw TailingError.timeout("等待仪表逐帧拉取画面") }
+            if !condition.wait(until: deadline) {
+                // EC 关掉 10920 后拉帧会停一会儿，这里不判失败，返回 0 让上层空转等回连。
+                if variant == .standard { try checkLocked(); return 0 }
+                throw TailingError.timeout("等待仪表逐帧拉取画面")
+            }
         }
         try checkLocked()
         let taken = min(pendingFrameRequests, limit)
@@ -1063,8 +1078,15 @@ final class PxcConnection: @unchecked Sendable {
 
     private func writeVideo(_ packet: Data) throws {
         condition.lock()
-        guard let socket = video, !closed else { condition.unlock(); throw TailingError.closed }
+        let socket = video
+        let isClosedNow = closed
         condition.unlock()
+        if isClosedNow { throw TailingError.closed }
+        guard let socket else {
+            // EC 的 10920 会被车机单独关掉再回连；这段时间丢帧即可，不要把整场会话判死。
+            if variant == .standard { return }
+            throw TailingError.closed
+        }
         do {
             try socket.write(packet)
         } catch {

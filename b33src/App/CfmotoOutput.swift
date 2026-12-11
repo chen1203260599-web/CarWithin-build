@@ -282,6 +282,11 @@ final class CfmotoOutput {
                             var pullDebt = 1
                             if respondsToEveryPull {
                                 pullDebt = try conn.takePulls(limit: 8)
+                                if pullDebt == 0 {
+                                    // 车机暂时关了 10920，等它回连；控制链路还活着就不拆会话。
+                                    Thread.sleep(forTimeInterval: 0.05)
+                                    continue
+                                }
                                 pullCount += pullDebt
                                 if pullCount <= pullDebt || pullCount % 120 < pullDebt {
                                     onLog("\(profile.label) 车机拉帧 #\(pullCount)（本次 \(pullDebt) 条）")
