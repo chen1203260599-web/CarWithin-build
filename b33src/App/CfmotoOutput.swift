@@ -222,6 +222,10 @@ final class CfmotoOutput {
                                              easyConnPackage: profile.easyConnPackage,
                                              probeForm: profile.easyConnQuery,
                                              onTouches: onTouches, log: onLog)
+                    conn.onVideoReconnect = { [weak self] in
+                        // 车机重建 10920 后，去让 CarPlay 立刻补一颗带 SPS/PPS 的关键帧
+                        self?.requestKeyframe()
+                    }
                     guard installConnection(conn) else { break }
                     do {
                         try conn.start()

@@ -124,6 +124,12 @@ final class PxcConnection: @unchecked Sendable {
     private var lastSmallPacket: Data?
     /// 协议层兜底帧（黑场关键帧），首拍拉帧时还没有真实画面就用它。
     private var fallbackFrame: Data?
+    /// 最近一颗关键帧的完整视频包（含 SPS/PPS），通道重建后先用它应答，直到新的 IDR 到达。
+    private var lastKeyPacket: Data?
+    /// 10920 重建后还没送出新的关键帧；这期间不接受 P 帧。
+    private var videoNeedsKeyframe = false
+    /// 10920 重新回连时通知上层（去要一颗 CarPlay 关键帧）。
+    var onVideoReconnect: (() -> Void)?
     private var emptyFrames = 0
     private var mediaHeartbeats = 0
 
@@ -420,21 +426,15 @@ final class PxcConnection: @unchecked Sendable {
                 log("\(dashboard) ★ 仪表回连 TCP\(port)（来自 \(targetIP)）")
                 if port == variant.reverseMediaPorts.video {
                     condition.lock()
-                    if video == nil && !closed { video = socket; condition.broadcast() }
-                    else {
-                        if variant == .voge250RR {
-                            condition.unlock()
-                            socket.close()
-                            continue
-                        }
-                        socket.close()
-                        // Sundiro Honda instruments with pull pacing treat a closed video socket as a session failure.
-                        if variant.respondsToEveryPull {
-                            condition.unlock()
-                            continue
-                        }
-                    }
+                    let stale = video
+                    video = socket
+                    videoNeedsKeyframe = true
+                    condition.broadcast()
                     condition.unlock()
+                    // 车机会先连上来、我们后感知上一根的 FIN；这时必须接管新连接，
+                    // 否则新的 10920 被关掉，车机不会立刻再连，表现为“没有回连、一直黑屏”。
+                    stale?.close()
+                    if variant == .standard { onVideoReconnect?() }
                 }
                 if variant == .voge250RR {
                     condition.lock()
@@ -646,6 +646,11 @@ final class PxcConnection: @unchecked Sendable {
             // 车机音频回执：熊猫 1.0.7 只记日志、不回包，这里对齐基准，避免多回一条造成偏差。
             let text = String(data: request.payload, encoding: .utf8) ?? ""
             log("\(dashboard) 车机音频回执 0x000103f0 \(text.prefix(80))（不回包）")
+        case Command.queryTime:
+            // 0x10450 是时间查询，回空包会让车机认为时间同步失败；这里回本机时间。
+            let payload = try Self.timePayload()
+            try reply(socket, request, payload: payload)
+            log("\(dashboard) 仪表查询时间 → 回 0x00010451（\(payload.count) 字节）")
         case 0x10460:
             let code = (try? TailingProtocol.object(request.payload))?["bluetooth"] as? Int ?? 0
             log("\(dashboard) 车机状态 0x10460 bluetooth=\(code) → 回 0x10461 空")
@@ -727,7 +732,7 @@ final class PxcConnection: @unchecked Sendable {
             "token": 0,
             "pubkey": try identity.publicKey().base64EncodedString(),
             "encryptedHUID": signature.base64EncodedString(),
-            "bluetoothName": "CarWithin",
+            "bluetoothName": "",
             "supportH264IFrame": true,
             "supportFunction": variant == .cfmoto800MTX ? 128 : (variant == .ns125la ? supportFunction : 0),
             "appVersionFingerPrint": variant == .ns125la ? "1.0.0" : "carwithin"
@@ -1025,6 +1030,16 @@ final class PxcConnection: @unchecked Sendable {
             packet.appendLE(UInt32(accessUnit.count))
             packet.append(accessUnit)
         }
+        condition.lock()
+        let needsKey = videoNeedsKeyframe
+        let cachedKey = lastKeyPacket
+        condition.unlock()
+        if needsKey && !keyframe, let cachedKey {
+            // 通道刚重建，车机的解码器还没有 SPS/PPS：先用上一颗关键帧顶着，绝不递 P 帧。
+            try writeVideo(cachedKey)
+            return
+        }
+        if keyframe { condition.lock(); lastKeyPacket = packet; videoNeedsKeyframe = false; condition.unlock() }
         try writeVideo(packet)
         condition.lock()
         lastPacket = packet
@@ -1056,7 +1071,7 @@ final class PxcConnection: @unchecked Sendable {
         #endif
         condition.lock()
         let sentCount = framesSent
-        let last = lastSmallPacket ?? lastPacket
+        let last = lastKeyPacket ?? lastSmallPacket ?? lastPacket
         let black = fallbackFrame
         condition.unlock()
         // 本会话还没送过真实帧时，先用黑场关键帧开局（车机要 IDR 才能起画面）
@@ -1090,6 +1105,14 @@ final class PxcConnection: @unchecked Sendable {
         do {
             try socket.write(packet)
         } catch {
+            if variant == .standard {
+                // 10920 写失败（EPIPE 等）：丢掉这根通道，等车机回连，不结束整场投屏。
+                condition.lock()
+                if video === socket { video = nil }
+                condition.unlock()
+                log("\(dashboard) TCP\(variant.reverseMediaPorts.video) 写失败（\(error.localizedDescription)），等车机回连")
+                return
+            }
             throw terminalError(or: TailingError.channel("发送 H.264", error))
         }
     }
