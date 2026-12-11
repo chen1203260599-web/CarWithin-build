@@ -631,6 +631,10 @@ final class PxcConnection: @unchecked Sendable {
             try reply(socket, request, payload: try TailingProtocol.json(["autoChangeToBT": false, "music": true,
                                                                          "talkie": true, "tts": true, "vr": true]))
             log("\(dashboard) → 已回 0x10021「四路音频声明支持」")
+        case 0x103f0:
+            // 车机音频回执：熊猫 1.0.7 只记日志、不回包，这里对齐基准，避免多回一条造成偏差。
+            let text = String(data: request.payload, encoding: .utf8) ?? ""
+            log("\(dashboard) 车机音频回执 0x000103f0 \(text.prefix(80))（不回包）")
         case 0x10460:
             let code = (try? TailingProtocol.object(request.payload))?["bluetooth"] as? Int ?? 0
             log("\(dashboard) 车机状态 0x10460 bluetooth=\(code) → 回 0x10461 空")
@@ -640,8 +644,9 @@ final class PxcConnection: @unchecked Sendable {
             log(String(format: "\(dashboard) 车机回环包 0x%08x（%d 字节）→ 回 +1 空", request.command, request.payload.count))
             try reply(socket, request, payload: Data())
         default:
-            log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）",
-                       request.command, request.payload.count))
+            log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）hex=%@",
+                       request.command, request.payload.count,
+                       request.payload.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ")))
             if (variant == .standard || variant == .ns125la || variant == .ns150gx25 || variant == .qj600RS || variant == .yilianTravel || variant == .cfmoto800MTX), Self.needsGenericAck(request.command) {
                 try reply(socket, request, payload: Data())
                 log(String(format: "\(dashboard) → 已回 0x%08x", request.command &+ 1))
@@ -787,6 +792,12 @@ final class PxcConnection: @unchecked Sendable {
 
     private func reply(_ socket: TailingSocket, _ request: TailingProtocol.Control, payload: Data) throws {
         try socket.write(Self.controlReplyFrame(to: request, variant: variant, payload: payload))
+        if variant == .standard {
+            // 诊断：把每条应答的 identifier 与负载 hex 打出来，便于和熊猫日志逐字节比对
+            log(String(format: "\(dashboard) ← 应答 0x%08x id=%u len=%d hex=%@",
+                       request.command &+ 1, request.identifier, payload.count,
+                       payload.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")))
+        }
     }
 
     static func controlReplyFrame(to request: TailingProtocol.Control, variant: Variant, payload: Data) throws -> Data {
