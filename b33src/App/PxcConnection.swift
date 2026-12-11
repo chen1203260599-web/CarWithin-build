@@ -610,10 +610,32 @@ final class PxcConnection: @unchecked Sendable {
             log("\(dashboard) 已确认仪表运行日志（0x00010781）")
         case 0x107a0 where variant == .ufr150vvl, 0x10630 where variant == .ufr150vvl:
             try reply(socket, request, payload: Data())
+        case Command.phoneCapabilities:
+            // 0x10040 能力查询（EC 的真机日志里就是这条）。回 0 = 车机认为对端不支持投屏/触控，
+            // 几秒后关链路；熊猫固定回 159。
+            let ability = 159
+            log("\(dashboard) 仪表查询能力位（\(request.payload.count) 字节）→ 回 {supportFunction:\(ability)}")
+            try reply(socket, request, payload: try TailingProtocol.json(["supportFunction": ability]))
+        case 0x10020:
+            // 车机「开音频/投屏通道」协商。声音走 iPhone 或车机 A2DP，但这里必须声明四路支持：
+            // 熊猫 1.0.7 真机就是这么回的，回全 false 时车机有 4 秒看门狗等不到就放弃投屏。
+            let text = String(data: request.payload, encoding: .utf8) ?? ""
+            log("\(dashboard) ★★ 车机开音频通道 0x00010020：\(text.prefix(200))")
+            try reply(socket, request, payload: try TailingProtocol.json(["autoChangeToBT": false, "music": true,
+                                                                         "talkie": true, "tts": true, "vr": true]))
+            log("\(dashboard) → 已回 0x10021「四路音频声明支持」")
+        case 0x10460:
+            let code = (try? TailingProtocol.object(request.payload))?["bluetooth"] as? Int ?? 0
+            log("\(dashboard) 车机状态 0x10460 bluetooth=\(code) → 回 0x10461 空")
+            try reply(socket, request, payload: Data())
+        case 0x10060, 0x100A0, 0x200F0:
+            // 伴音/车机录音回环：只做回执，避免车机等 ACK 判链路失活。
+            log(String(format: "\(dashboard) 车机回环包 0x%08x（%d 字节）→ 回 +1 空", request.command, request.payload.count))
+            try reply(socket, request, payload: Data())
         default:
             log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）",
                        request.command, request.payload.count))
-            if (variant == .ns125la || variant == .ns150gx25 || variant == .qj600RS || variant == .yilianTravel || variant == .cfmoto800MTX), Self.needsGenericAck(request.command) {
+            if (variant == .standard || variant == .ns125la || variant == .ns150gx25 || variant == .qj600RS || variant == .yilianTravel || variant == .cfmoto800MTX), Self.needsGenericAck(request.command) {
                 try reply(socket, request, payload: Data())
                 log(String(format: "\(dashboard) → 已回 0x%08x", request.command &+ 1))
             }
