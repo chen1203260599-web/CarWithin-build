@@ -407,7 +407,7 @@ final class NativeReceiver {
         keyframeLastSent = .now()
         guard media.requestKeyFrame() else { return }
         if keyframeAttempts == 1 { log(CWL("已请求关键帧（{1}）", [String(describing: keyframeReason)])) }
-        guard keyframeAttempts < 8 else {
+        guard keyframeAttempts < 12 else {
             log(CWL("iPhone 未响应关键帧请求（已重试 {1} 次），等待自然关键帧", [String(describing: keyframeAttempts)]))
             keyframeWantedSince = nil; return
         }

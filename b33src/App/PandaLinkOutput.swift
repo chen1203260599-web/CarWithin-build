@@ -77,9 +77,11 @@ enum PandaLinkSize: Int, CaseIterable {
         // 车机「熊猫车机」通道实测自适应到 1500 kbps 才能长时间稳住 1024×496@30，
         // 3~4 Mbps 时首帧 I 帧 70KB+，出画几秒就被车机 RST。
         // 2.5 Mbit/s：1.5 M 在 1024×496@30 下 QP 被顶到 40+，就是"糊"的来源。
-        case .wide1024: return 2_500_000
+        // v84：真机证明 2.5M 下关键帧能冲到几十上百 KB，车机 10920 接收缓冲吃不下直接 RST(54)。
+        // 压到 1.5 Mbps，配合 QP 下限 42，把 IDR 摁在 20~30KB。
+        case .wide1024: return 1_500_000
         case .wide500: return 1_500_000
-        case .wide496HQ: return 4_000_000
+        case .wide496HQ: return 2_500_000
         }
     }
 }
@@ -159,8 +161,8 @@ final class PandaLinkOutput {
 extension PandaLinkSize {
     var qualityQP: Int? {
         switch self {
-        case .wide1024: return 40
-        case .wide496HQ: return 36
+        case .wide1024: return 42
+        case .wide496HQ: return 38
         default: return nil
         }
     }

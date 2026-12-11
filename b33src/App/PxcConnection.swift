@@ -130,6 +130,10 @@ final class PxcConnection: @unchecked Sendable {
     private var videoNeedsKeyframe = false
     /// 通道重建后用缓存关键帧顶替的次数（最多两次，避免 27KB 大帧被拉帧节奏放大成洪流）。
     private var keyframeSubstitutions = 0
+    /// 发送限速窗口：车机接收缓冲小，大帧必须摊到多个 100ms 窗口里发。
+    private var paceWindowStart = Date()
+    private var paceWindowBytes = 0
+    private var paceDroppedFrames = 0
     /// 10920 重新回连时通知上层（去要一颗 CarPlay 关键帧）。
     var onVideoReconnect: (() -> Void)?
     private var emptyFrames = 0
@@ -427,6 +431,8 @@ final class PxcConnection: @unchecked Sendable {
                 let socket = try tracked(server.accept(remoteIP: targetIP))
                 log("\(dashboard) ★ 仪表回连 TCP\(port)（来自 \(targetIP)）")
                 if port == variant.reverseMediaPorts.video {
+                    // 车机 64KB 级帧缓冲：发送缓冲压到 96KB，避免我们一次性猛灌触发 RST(54)。
+                    socket.limitSendBuffer(96 * 1_024)
                     condition.lock()
                     let stale = video
                     video = socket
@@ -437,6 +443,11 @@ final class PxcConnection: @unchecked Sendable {
                     // 否则新的 10920 被关掉，车机不会立刻再连，表现为“没有回连、一直黑屏”。
                     stale?.close()
                     if variant == .standard { onVideoReconnect?() }
+                }
+                if variant == .standard {
+                    // 10921 同样是小缓冲通道（媒体/心跳/触控混跑），一并压住。
+                    if port == variant.reverseMediaPorts.media { socket.limitSendBuffer(128 * 1_024) }
+                    if port == Port.control { socket.limitSendBuffer(64 * 1_024) }
                 }
                 if variant == .voge250RR {
                     condition.lock()
@@ -1129,9 +1140,33 @@ final class PxcConnection: @unchecked Sendable {
             if variant == .standard { return }
             throw TailingError.closed
         }
+        if variant == .standard {
+            // 1.9 Mbps / 100ms 窗口：一颗 40KB 的 IDR 会被摊成两三个窗口，不再一次性灌满车机缓冲。
+            let budget = 24_000
+            let now = Date()
+            condition.lock()
+            if now.timeIntervalSince(paceWindowStart) >= 0.1 { paceWindowStart = now; paceWindowBytes = 0 }
+            let overflow = paceWindowBytes + packet.count - budget
+            paceWindowBytes += packet.count
+            condition.unlock()
+            if overflow > 0 {
+                let wait = 0.1 * Double(overflow) / Double(max(budget, 1)) + 0.005
+                Thread.sleep(forTimeInterval: min(wait, 0.12))
+                condition.lock(); paceWindowStart = Date(); paceWindowBytes = 0; condition.unlock()
+            }
+        }
         do {
-            try socket.write(packet)
+            // 视频通道只用短超时：车机读得慢时宁可丢这一帧，也不要把拉帧线程卡住 5 秒。
+            try socket.write(packet, timeout: variant == .standard ? 0.6 : 5)
         } catch {
+            if variant == .standard, case TailingError.timeout = error {
+                condition.lock()
+                paceDroppedFrames += 1
+                let dropped = paceDroppedFrames
+                condition.unlock()
+                if dropped % 60 == 1 { log("\(dashboard) 车机发送缓冲拥塞，丢弃第 \(dropped) 帧") }
+                return
+            }
             if variant == .standard {
                 // 10920 写失败（EPIPE 等）：丢掉这根通道，等车机回连，不结束整场投屏。
                 condition.lock()

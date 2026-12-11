@@ -149,6 +149,16 @@ final class TailingSocket: @unchecked Sendable {
         }
     }
 
+    /// 限制内核发送缓冲。车机的 10920 接收窗很小，发送缓冲越大，我们越会一口气把几百 KB
+    /// 灌进去，车机来不及读就 RST。压到 96KB 让 write 自然阻塞，形成背压。
+    func limitSendBuffer(_ bytes: Int) {
+        let fd: Int32
+        lock.lock(); fd = descriptor; lock.unlock()
+        guard fd >= 0 else { return }
+        var value = Int32(bytes)
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &value, socklen_t(MemoryLayout<Int32>.size))
+    }
+
     func close() {
         lock.lock()
         let fd = descriptor
