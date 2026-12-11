@@ -124,6 +124,7 @@ final class PxcConnection: @unchecked Sendable {
     private var lastSmallPacket: Data?
     /// 协议层兜底帧（黑场关键帧），首拍拉帧时还没有真实画面就用它。
     private var fallbackFrame: Data?
+    private var emptyFrames = 0
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -1009,10 +1010,22 @@ final class PxcConnection: @unchecked Sendable {
         if let legacy { try legacy.checkHealth(); return }
         #endif
         condition.lock()
-        let fallback = lastSmallPacket ?? fallbackFrame ?? lastPacket
+        let sentCount = framesSent
+        let last = lastSmallPacket ?? lastPacket
+        let black = fallbackFrame
         condition.unlock()
-        if let fallback {
-            try writeVideo(fallback)
+        // 本会话还没送过真实帧时，先用黑场关键帧开局（车机要 IDR 才能起画面）
+        let raw = sentCount == 0 ? (black ?? last) : (last ?? black)
+        if let raw, raw.count > 4, raw.prefix(4) == Data([0, 0, 0, 1]) {
+            var packet = Data()
+            packet.appendLE(UInt32(raw.count))
+            packet.append(raw)
+            try writeVideo(packet)
+            let repeats = condition.withLock { emptyFrames + 1 }
+            condition.lock(); emptyFrames = repeats; condition.unlock()
+            if repeats == 1 || repeats % 60 == 0 {
+                log("\(dashboard) 空窗应答 #\(repeats)（\(raw.count) 字节，\(sentCount == 0 ? "黑场关键帧" : "上一帧")）")
+            }
         } else {
             try writeVideo(Data(repeating: 0, count: 4))
         }

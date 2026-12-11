@@ -276,9 +276,16 @@ final class CfmotoOutput {
                         }
                         let usesPacedFrameReplies = usesFreshVideoRecovery
                         let interval = 1.0 / Double(effectiveFps)
+                        var pullCount = 0
                         while active {
                             try conn.checkHealth()
-                            if respondsToEveryPull { try conn.waitForH264Request() }
+                            if respondsToEveryPull {
+                                try conn.waitForH264Request()
+                                pullCount += 1
+                                if pullCount == 1 || pullCount % 120 == 0 {
+                                    onLog("\(profile.label) 车机拉帧 #\(pullCount)")
+                                }
+                            }
                             let ready = queue.sync { profile.pxcVariant == .ufr150vvl ? !pendingUFRFrames.isEmpty : latest != nil }
                             if usesPacedFrameReplies {
                                 if !ready {
