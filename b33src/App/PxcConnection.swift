@@ -125,6 +125,7 @@ final class PxcConnection: @unchecked Sendable {
     /// 协议层兜底帧（黑场关键帧），首拍拉帧时还没有真实画面就用它。
     private var fallbackFrame: Data?
     private var emptyFrames = 0
+    private var mediaHeartbeats = 0
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -855,6 +856,10 @@ final class PxcConnection: @unchecked Sendable {
             try socket.write(TailingProtocol.auxiliary(Command.getVersion + 1, token: request.token, payload: payload))
         case Command.mediaHeartbeat:
             try socket.write(TailingProtocol.auxiliary(Command.mediaHeartbeat + 1, token: request.token, payload: Data()))
+            mediaHeartbeats += 1
+            if mediaHeartbeats == 1 || mediaHeartbeats % 10 == 0 {
+                log("\(dashboard) 媒体心跳 #\(mediaHeartbeats) → 回 65")
+            }
         case Command.configExtend:
             let payload = try TailingProtocol.json(["state": 0])
             try socket.write(TailingProtocol.auxiliary(Command.configExtend + 1, token: request.token, payload: payload))
@@ -932,6 +937,20 @@ final class PxcConnection: @unchecked Sendable {
     // MARK: - 逐帧发送
 
     @discardableResult
+    /// 取走最多 limit 次拉帧请求（车机会流水线连发，必须逐条回帧）。
+    func takePulls(limit: Int) throws -> Int {
+        condition.lock()
+        defer { condition.unlock() }
+        let deadline = Date().addingTimeInterval(10)
+        while !closed && failure == nil && pendingFrameRequests == 0 {
+            if !condition.wait(until: deadline) { throw TailingError.timeout("等待仪表逐帧拉取画面") }
+        }
+        try checkLocked()
+        let taken = min(pendingFrameRequests, limit)
+        pendingFrameRequests -= taken
+        return taken
+    }
+
     func waitForH264Request() throws -> Int {
         #if canImport(OpenCfMotoCore)
         if let legacy { try legacy.waitForH264Request(); return 0 }

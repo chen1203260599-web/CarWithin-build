@@ -279,17 +279,18 @@ final class CfmotoOutput {
                         var pullCount = 0
                         while active {
                             try conn.checkHealth()
+                            var pullDebt = 1
                             if respondsToEveryPull {
-                                try conn.waitForH264Request()
-                                pullCount += 1
-                                if pullCount == 1 || pullCount % 120 == 0 {
-                                    onLog("\(profile.label) 车机拉帧 #\(pullCount)")
+                                pullDebt = try conn.takePulls(limit: 8)
+                                pullCount += pullDebt
+                                if pullCount <= pullDebt || pullCount % 120 < pullDebt {
+                                    onLog("\(profile.label) 车机拉帧 #\(pullCount)（本次 \(pullDebt) 条）")
                                 }
                             }
                             let ready = queue.sync { profile.pxcVariant == .ufr150vvl ? !pendingUFRFrames.isEmpty : latest != nil }
                             if usesPacedFrameReplies {
                                 if !ready {
-                                    try conn.sendEmptyFrame()
+                                    for _ in 0..<pullDebt { try conn.sendEmptyFrame() }
                                     continue
                                 }
                                 while active {
@@ -304,20 +305,25 @@ final class CfmotoOutput {
                             } else {
                                 let remaining = nextFrame - ProcessInfo.processInfo.systemUptime
                                 if !ready || remaining > 0 {
-                                    if respondsToEveryPull { try conn.sendEmptyFrame() }
-                                    else { Thread.sleep(forTimeInterval: ready ? min(remaining, 0.04) : 0.05) }
+                                    if respondsToEveryPull {
+                                        for _ in 0..<pullDebt { try conn.sendEmptyFrame() }
+                                    } else { Thread.sleep(forTimeInterval: ready ? min(remaining, 0.04) : 0.05) }
                                     continue
                                 }
                                 if !respondsToEveryPull { try conn.waitForH264Request() }
                                 nextFrame = ProcessInfo.processInfo.systemUptime + interval
                             }
                             guard active else { break }
+                            // 一次拿走多条拉帧时，除留给真实帧的那一条，其余立刻用兜底帧应答
+                            if respondsToEveryPull && pullDebt > 1 {
+                                for _ in 0..<(pullDebt - 1) { try conn.sendEmptyFrame() }
+                            }
                             let result = queue.sync { () -> H264EncodedFrame? in
                                 guard active, let image = nextImage() else { return nil }
                                 return encode(image, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: first)
                             }
                             guard let result else {
-                                if respondsToEveryPull { try conn.sendEmptyFrame(); continue }
+                                if respondsToEveryPull { for _ in 0..<max(pullDebt, 1) { try conn.sendEmptyFrame() }; continue }
                                 // 仪表已经拉帧，这里保留请求，最多等 3 秒以容忍锁屏重建期间的编码恢复与关键帧到达。
                                 var recovered: H264EncodedFrame?
                                 for _ in 0..<60 where active && recovered == nil {
