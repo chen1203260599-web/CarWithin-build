@@ -15,7 +15,7 @@ final class PxcConnection: @unchecked Sendable {
         var reverseMediaPorts: (media: UInt16, video: UInt16) { self == .zontes150D ? (10711, 10710) : (10921, 10920) }
         var skipsEasyConnDiscovery: Bool { self == .ns150la || self == .ns150gx25 || self == .zontes150D || self == .cfmoto800MTX }
         var usesWakeProbe: Bool { self == .ns150la || self == .ns150gx25 }
-        var respondsToEveryPull: Bool { self == .ns150la || self == .ns150gx25 || self == .zontes150D || self == .voge250RR }
+        var respondsToEveryPull: Bool { self == .standard || self == .ns150la || self == .ns150gx25 || self == .zontes150D || self == .voge250RR }
         /// CRCP 竖屏仪表自己不发控制心跳，10922 的任一通道静默约 7 秒就会被仪表复位。
         var sendsControlHeartbeat: Bool { self == .cfmoto800MTX }
     }
@@ -119,6 +119,11 @@ final class PxcConnection: @unchecked Sendable {
     }
     private var negotiated = MediaSize(width: 800, height: 384, fps: 30)
     private var framesSent = 0
+    /// 最近发出去的数据包，以及一个 <=2KB 的小包，用于没有新画面时应答车机拉帧。
+    private var lastPacket: Data?
+    private var lastSmallPacket: Data?
+    /// 协议层兜底帧（黑场关键帧），首拍拉帧时还没有真实画面就用它。
+    private var fallbackFrame: Data?
 
     init(localIP: String, targetIP: String, phone: TailingPhoneInfo, dashboard: String,
          identityProvider: @escaping () throws -> TailingIdentity = TailingIdentity.load,
@@ -976,6 +981,8 @@ final class PxcConnection: @unchecked Sendable {
         }
         try writeVideo(packet)
         condition.lock()
+        lastPacket = packet
+        if packet.count <= 2_048 { lastSmallPacket = packet }
         let sentCount = framesSent + 1
         framesSent = sentCount
         condition.unlock()
@@ -991,11 +998,24 @@ final class PxcConnection: @unchecked Sendable {
         }
     }
 
+    func setFallbackFrame(_ data: Data?) {
+        condition.lock(); fallbackFrame = data; condition.unlock()
+    }
+
+    /// 车机每拉一次就要一帧；没有新画面时用上一帧（优先小包）顶上去，
+    /// 熊猫 1.0.7 就是这么做的（「用上一帧应答车机拉帧」），回空包会被判传输异常。
     func sendEmptyFrame() throws {
         #if canImport(OpenCfMotoCore)
         if let legacy { try legacy.checkHealth(); return }
         #endif
-        try writeVideo(Data(repeating: 0, count: 4))
+        condition.lock()
+        let fallback = lastSmallPacket ?? fallbackFrame ?? lastPacket
+        condition.unlock()
+        if let fallback {
+            try writeVideo(fallback)
+        } else {
+            try writeVideo(Data(repeating: 0, count: 4))
+        }
     }
 
     private func writeVideo(_ packet: Data) throws {

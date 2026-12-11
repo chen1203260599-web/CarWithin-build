@@ -1,4 +1,5 @@
 import CoreImage
+import CoreVideo
 import Foundation
 import VideoToolbox
 
@@ -265,6 +266,14 @@ final class CfmotoOutput {
                         var first = true
                         var nextFrame = ProcessInfo.processInfo.systemUptime
                         let respondsToEveryPull = profile.pxcVariant.respondsToEveryPull
+                        if respondsToEveryPull {
+                            // 车机第一拍就拉帧，先备一张黑场关键帧顶上（熊猫同样先摆一张 1560 字节黑场）
+                            let black = queue.sync { () -> H264EncodedFrame? in
+                                guard let buffer = makeBlackBuffer() else { return nil }
+                                return encode(buffer, at: ProcessInfo.processInfo.systemUptime, forceKeyframe: true)
+                            }
+                            if let black { conn.setFallbackFrame(black.data) }
+                        }
                         let usesPacedFrameReplies = usesFreshVideoRecovery
                         let interval = 1.0 / Double(effectiveFps)
                         while active {
@@ -657,6 +666,22 @@ final class CfmotoOutput {
                     requestKeyframe()
                 }
             }
+        }
+
+        /// 纯黑 BGRA 缓冲：车机第一拍拉帧时还没有真实画面，用它编一张关键帧顶上。
+        private func makeBlackBuffer() -> CVPixelBuffer? {
+            var buffer: CVPixelBuffer?
+            let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+            guard CVPixelBufferCreate(kCFAllocatorDefault, encodeWidth, encodeHeight,
+                                      kCVPixelFormatType_32BGRA, attrs, &buffer) == kCVReturnSuccess,
+                  let buffer else { return nil }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+            if let base = CVPixelBufferGetBaseAddress(buffer) {
+                let stride = CVPixelBufferGetBytesPerRow(buffer)
+                memset(base, 0, stride * CVPixelBufferGetHeight(buffer))
+            }
+            return buffer
         }
 
         private func encode(_ image: CVPixelBuffer, at now: Double, forceKeyframe: Bool) -> H264EncodedFrame? {
