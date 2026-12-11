@@ -542,7 +542,8 @@ final class PxcConnection: @unchecked Sendable {
                 } else {
                     log("\(dashboard) 车机 0.8 秒未回连，重新探测 10930")
                 }
-                throw error
+                fail(error)
+                return
             }
             // Sundiro Honda、升仕 150D 与 800MT-X：活动视频/控制链路被对端正常关闭，也等同于会话结束，需要重连。
             let failOnClose = (port == variant.reverseMediaPorts.video && (variant.respondsToEveryPull || (variant == .cfmoto800MTX && isCurrentVideo(socket))))
