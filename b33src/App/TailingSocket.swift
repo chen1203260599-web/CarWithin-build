@@ -49,7 +49,18 @@ final class TailingSocket: @unchecked Sendable {
         defer { release(fd) }
         var reuse: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-        try Self.bind(fd, ip: localIP, port: port)
+        var attempt = 0
+        while true {
+            do {
+                try Self.bind(fd, ip: localIP, port: port)
+                break
+            } catch let TailingError.system(_, code) where code == EADDRINUSE && attempt < 12 {
+                // 车机每 6 秒回收一次通道，我们的重连已经压到 0.1 秒，
+                // 上一轮监听还没完全释放就会撞 EADDRINUSE(48)，白丢一整轮重连。
+                attempt += 1
+                Thread.sleep(forTimeInterval: 0.04)
+            }
+        }
         guard Darwin.listen(fd, 4) == 0 else { throw TailingError.system(CWL("监听 TCP{1}", [String(describing: port)]), errno) }
     }
 

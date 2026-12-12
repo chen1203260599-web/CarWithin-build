@@ -581,7 +581,7 @@ final class PxcConnection: @unchecked Sendable {
                     log("\(dashboard) 车机已回连 TCP\(variant.reverseMediaPorts.video)，继续投屏")
                     return
                 }
-                log("\(dashboard) 车机 0.8 秒未回连，重新探测 10930")
+                log("\(dashboard) 车机 0.1 秒未回连，重新探测 10930")
                 fail(error)
                 return
             }
