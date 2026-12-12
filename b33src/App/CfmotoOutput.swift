@@ -173,7 +173,7 @@ final class CfmotoOutput {
                 var retryAttempt = 0
                 // EC：车机回收视频通道后要尽快重新探测（熊猫实测 0.3 秒就回来了），1.5 秒会让 CarPlay 侧超时。
                 let retryDelays = isVoge250RR ? [3.0, 5.0, 10.0, 30.0]
-                    : (profile.pxcVariant == .standard ? [0.2, 0.4, 0.8] : [1.5, 3.0, 5.0])
+                    : (profile.pxcVariant == .standard ? [0.05, 0.2, 0.5] : [1.5, 3.0, 5.0])
                 var disconnectedSince: TimeInterval?
                 let identityProvider: () throws -> TailingIdentity =
                     profile.pxcVariant == .ns150la ? NS150LAIdentity.load : TailingIdentity.load

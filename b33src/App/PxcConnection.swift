@@ -567,9 +567,10 @@ final class PxcConnection: @unchecked Sendable {
                 condition.broadcast()
                 condition.unlock()
                 log("\(dashboard) TCP\(port) 通道断开（仪表会话已关闭），保留控制链路，等车机回连 \(Int(port))")
-                // 车机很少自己回来（实测 19 秒无动静）；给 0.8 秒窗口，超时就判失败，
-                // 让上层重新探测 10930 —— 一次探测就能把 10920/10921 同时要回来。
-                let deadline = Date().addingTimeInterval(0.8)
+                // 实测车机从不自己回连 10920（三轮真机日志里 0.8 秒窗口一次都没命中），
+                // 它的节奏是「自己关掉、等你重新探测 10930」。所以窗口压到 0.1 秒，
+                // 立刻去探测，把每 6 秒一次的空窗从 2 秒压到 1 秒出头。
+                let deadline = Date().addingTimeInterval(0.1)
                 condition.lock()
                 while !closed, video == nil, Date() < deadline {
                     _ = condition.wait(until: deadline)
