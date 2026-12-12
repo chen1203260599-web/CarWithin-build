@@ -553,15 +553,13 @@ final class PxcConnection: @unchecked Sendable {
                 condition.unlock()
                 if !current { return }
             }
-            if variant == .standard, let tailing = error as? TailingError, case .closed = tailing,
-               port == variant.reverseMediaPorts.media, video != nil {
-                // 10921（音频/触控）被车机单独关掉，但视频通道 10920 还活着：
-                // 绝不能判整场失败。真机日志里就是这里每 3 秒把 CarPlay 拆一次。
-                log("\(dashboard) TCP\(port) 音频/触控通道被车机关闭，视频通道仍在，继续投屏")
+            if variant == .standard, port == variant.reverseMediaPorts.media {
+                // 10921（音频/触控）：不管对端是正常关闭还是 RST(54)，都只丢这根通道。
+                // 视频走 10920，音频通道断掉不该把整场投屏拆掉。
+                log("\(dashboard) TCP\(port) 音频/触控通道断开（\(error.localizedDescription)），视频通道仍在，继续投屏")
                 return
             }
-            if variant == .standard, let tailing = error as? TailingError, case .closed = tailing,
-               port == variant.reverseMediaPorts.video || port == variant.reverseMediaPorts.media {
+            if variant == .standard, port == variant.reverseMediaPorts.video {
                 // 吉利 EC：车机会单独关掉 10920/10921 而把 10922 留着。熊猫的做法是保留控制链路、
                 // 等车机回连，而不是把整场投屏拆掉（拆掉就会重启 CarPlay，画面黑一段，越修越糟）。
                 condition.lock()
@@ -580,9 +578,9 @@ final class PxcConnection: @unchecked Sendable {
                 condition.unlock()
                 if back {
                     log("\(dashboard) 车机已回连 TCP\(variant.reverseMediaPorts.video)，继续投屏")
-                } else {
-                    log("\(dashboard) 车机 0.8 秒未回连，重新探测 10930")
+                    return
                 }
+                log("\(dashboard) 车机 0.8 秒未回连，重新探测 10930")
                 fail(error)
                 return
             }

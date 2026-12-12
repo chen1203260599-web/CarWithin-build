@@ -714,9 +714,15 @@ final class CfmotoOutput {
                     if encoder == nil {
                         guard now - lastCodecFailure >= 0.5 else { return nil }
                         let level = [.ns150la, .easyConnLegacy].contains(profile.pxcVariant) ? kVTProfileLevel_H264_Baseline_3_1 : kVTProfileLevel_H264_Baseline_AutoLevel
+                        // 吉利 EC：车机 10920 接收缓冲极小，实测 24~62KB 的 IDR 会直接换来 RST(54)。
+                        // VideoToolbox 的 DataRateLimits 对 IDR 不生效，只有 QP 管得住体积：
+                        // 把 QP 锁在 42~46，单帧落在 8~20KB，贴近熊猫 1560~24KB 的量级。
+                        let ecStrict = profile.pxcVariant == .standard
                         encoder = try H264Encoder(width: encodeWidth, height: encodeHeight,
                                                   fps: effectiveFps, bitrate: effectiveBitrate,
-                                                  maxQP: profile.qualityQP ?? 45,
+                                                  maxBytesPerSecond: ecStrict ? 14_000 : nil,
+                                                  minQP: ecStrict ? max(profile.qualityQP ?? 42, 42) : 34,
+                                                  maxQP: ecStrict ? max((profile.qualityQP ?? 42) + 4, 46) : (profile.qualityQP ?? 45),
                                                   profileLevel: level) { [weak self] result in
                             guard let self else { return }
                             self.lock.withLock { self.encoded = result }
