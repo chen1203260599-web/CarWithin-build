@@ -202,6 +202,14 @@ final class CarPlayMediaSession {
     /// Asks the iPhone to encode an IDR/IRAP picture now. CarPlay only sends one keyframe at stream
     /// start, so every decoder recovery and every late browser viewer depends on this command.
     func requestKeyFrame() -> Bool { sendCommand(["type": "forceKeyFrame"], label: CWL("关键帧请求")) }
+    /// 车机侧命令：把 CarPlay 界面拉起来。熊猫在 RECORD 之后自动发一条，
+    /// 不发的话 iPhone 会停在「正在连接」，手机屏幕上什么也不出现。
+    func requestUI(url: String? = nil) -> Bool {
+        var params: [String: Any] = [:]
+        if let url { params["url"] = url }
+        return sendCommand(["type": "requestUI", "params": params], label: CWL("请求 CarPlay 界面"))
+    }
+
     /// Car-initiated command on the encrypted event channel (same framing as HID reports).
     private func sendCommand(_ command: [String: Any], label: String) -> Bool {
         guard let event, let eventCipher else { return false }

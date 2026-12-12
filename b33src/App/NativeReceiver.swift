@@ -588,6 +588,17 @@ final class NativeReceiver {
         case ("RECORD", _):
             guard state.media != nil else { throw ProtocolError.malformed(CWL("在 SETUP 前收到 RECORD")) }
             log(CWL("已接受 CarPlay RECORD，正在等待视频"))
+            // 熊猫的 ios16_startup 策略：RECORD 之后自动请求 UI，iPhone 才会把 CarPlay 界面拉起来。
+            // 事件通道可能比 RECORD 晚一拍建好，所以 0.4/2/5 秒各补发一次。
+            for delay in [0.4, 2.0, 5.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self else { return }
+                    guard let media = self.sessions.values.first(where: { $0.media?.hasEventChannel == true })?.media else { return }
+                    if media.requestUI() {
+                        self.log(CWL("已请求 iPhone 拉起 CarPlay 界面（{1} 秒）", [String(describing: delay)]))
+                    }
+                }
+            }
             return RTSPResponse()
         case ("POST", "/pair-setup"):
             guard state.cipher == nil, let setup = state.setup else { throw ProtocolError.malformed(CWL("pair-setup 不可用")) }

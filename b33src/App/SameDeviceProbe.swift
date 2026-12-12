@@ -46,11 +46,11 @@ final class SameDeviceProbe {
                     try self.transport.send(syn.encoded())
                 } catch { self.finish(CWL("本机传输写入失败：{1}", [String(describing: error.localizedDescription)])) }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
                 guard let self, self.active, self.generation == run, !self.requested else { return }
                 self.finish(CWL("会话启动超时（链路={1}，认证={2}，识别={3}）", [String(describing: self.linked), String(describing: self.authenticated), String(describing: self.identified)]))
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
                 guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
                 self.finish(CWL("未收到 CarPlay 控制连接，请检查 Wi-Fi 名称和密码后重试。兼容信道通常可保持默认值。"))
             }
@@ -92,6 +92,19 @@ final class SameDeviceProbe {
         if !wifiConfigurationSent {
             try send(AccessoryMessages.accessoryWiFiConfiguration(ssid: wifi.ssid, password: wifi.password, channel: wifi.channel))
             wifiConfigurationSent = true
+            // 熊猫是「无线配置写入 → 等回执 → 再 StartSession」。连发两条 iPhone 会当配置未落盘，
+            // StartSession 被丢弃，表现就是一直停在等待连接。
+            onLog?(CWL("已写入无线配置，等待其落盘后再请求会话"))
+            let run = generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.active, self.generation == run else { return }
+                do {
+                    try self.send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
+                        deviceID: configuration.deviceID, publicKey: self.publicKey, wifi: wifi))
+                    self.onLog?(CWL("无线配置已确认，已发送会话启动请求"))
+                } catch { self.finish(CWL("会话启动写入失败：{1}", [String(describing: error.localizedDescription)])) }
+            }
+            return
         }
         try send(AccessoryMessages.startSession(address: configuration.address, port: configuration.port,
             deviceID: configuration.deviceID, publicKey: publicKey, wifi: wifi))
@@ -159,11 +172,18 @@ final class SameDeviceProbe {
             finish(CWL("iOS 拒绝了配件识别（0x1D03）：{1}", [String(describing: rejected)]))
         case 0x4300:
             guard authenticated, identified else { throw ProtocolError.malformed(CWL("认证或识别完成前收到 CarPlay 可用通知")) }
+            var anyAvailable = false
             for group in message.parameters {
                 let nested = try IAP2Parameter.parse(group.value)
                 if let value = nested.first(where: { $0.id == 0 })?.value.first {
+                    if value != 0 { anyAvailable = true }
                     onLog?(CWL("CarPlay 可用传输 {1}：{2}", [String(describing: group.id), String(describing: value)]))
                 }
+            }
+            // 熊猫只在收到「确实可用」的通知后才发 StartSession；传输位为 0 时抢发，iPhone 会直接忽略。
+            guard anyAvailable else {
+                onLog?(CWL("CarPlay 传输均不可用，继续等待可用通知"))
+                return
             }
             if controlConnected || (!expectsLocalControl && requested) { return }
             try requestSession(configuration)
