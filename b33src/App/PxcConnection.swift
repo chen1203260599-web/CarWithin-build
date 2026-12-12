@@ -403,6 +403,9 @@ final class PxcConnection: @unchecked Sendable {
             throw TailingError.protocolFailure("仪表拒绝了投屏探测：\(text)")
         }
         log("\(dashboard) 仪表同意投屏，正在等它回连 \(Port.control)/\(variant.reverseMediaPorts.media)/\(variant.reverseMediaPorts.video)")
+        // 车机认这个地址就记下来：这台车从来不广播 mDNS，靠 mDNS 成功去缓存永远缓存不到。
+        Self.rememberEndpoint(.init(address: targetIP, port: probePort, package: discoveryPackage ?? phone.package),
+                              for: localIP)
     }
 
     private func wakeNS150LA(until deadline: Date) throws {
@@ -549,6 +552,13 @@ final class PxcConnection: @unchecked Sendable {
                 let current = !closed && (video === socket || vogeControlSocket === socket || vogeMediaSocket === socket)
                 condition.unlock()
                 if !current { return }
+            }
+            if variant == .standard, let tailing = error as? TailingError, case .closed = tailing,
+               port == variant.reverseMediaPorts.media, video != nil {
+                // 10921（音频/触控）被车机单独关掉，但视频通道 10920 还活着：
+                // 绝不能判整场失败。真机日志里就是这里每 3 秒把 CarPlay 拆一次。
+                log("\(dashboard) TCP\(port) 音频/触控通道被车机关闭，视频通道仍在，继续投屏")
+                return
             }
             if variant == .standard, let tailing = error as? TailingError, case .closed = tailing,
                port == variant.reverseMediaPorts.video || port == variant.reverseMediaPorts.media {
