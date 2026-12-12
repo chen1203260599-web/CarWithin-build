@@ -100,6 +100,11 @@ final class PxcConnection: @unchecked Sendable {
     private var video: TailingSocket?
     /// 车机在 0x104a0 里给出的投屏数据通道（ctrlPort/dataPort/pwd）。
     private var carDataSockets: [TailingSocket] = []
+    /// 10921 媒体通道：车机只在开头发一次心跳，之后要手机自己每秒发 64 维持。
+    private var mediaSocket: TailingSocket?
+    private var mediaHeartbeatTimer: DispatchSourceTimer?
+    private var mediaHeartbeatSent = 0
+    private var mediaHeartbeatToken: UInt32 = 0
     /// 10922 上收到 0x00020000 的那条连接（P2C 主动推送通道）。
     private var p2cChannel: TailingSocket?
     private var pendingSwitchFront = false
@@ -471,7 +476,11 @@ final class PxcConnection: @unchecked Sendable {
                 }
                 if variant == .standard {
                     // 10921 同样是小缓冲通道（媒体/心跳/触控混跑），一并压住。
-                    if port == variant.reverseMediaPorts.media { socket.limitSendBuffer(128 * 1_024) }
+                    if port == variant.reverseMediaPorts.media {
+                        socket.limitSendBuffer(128 * 1_024)
+                        condition.lock(); mediaSocket = socket; condition.unlock()
+                        startMediaHeartbeat()
+                    }
                     if port == Port.control { socket.limitSendBuffer(64 * 1_024) }
                 }
                 if variant == .voge250RR {
@@ -1173,6 +1182,40 @@ final class PxcConnection: @unchecked Sendable {
         }
     }
 
+    /// 车机只在会话开头发一次媒体心跳（日志里永远只有 #1），之后 6 秒收不到我们的包就回收通道。
+    /// 熊猫的做法是每秒自己发一次 64、车机回 65（25 分钟长跑里 #1~#62 就是这么来的）。
+    private func startMediaHeartbeat() {
+        condition.lock()
+        let already = mediaHeartbeatTimer != nil
+        if !already {
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "CarWithin.pxc.mediaHeartbeat"))
+            timer.schedule(deadline: .now() + 1, repeating: 1)
+            timer.setEventHandler { [weak self] in self?.sendMediaHeartbeat() }
+            mediaHeartbeatTimer = timer
+            timer.resume()
+        }
+        condition.unlock()
+    }
+
+    private func sendMediaHeartbeat() {
+        condition.lock()
+        let socket = mediaSocket
+        let closed = self.closed
+        condition.unlock()
+        guard !closed, let socket else { return }
+        mediaHeartbeatToken &+= 1
+        do {
+            try socket.write(TailingProtocol.auxiliary(Command.mediaHeartbeat, token: mediaHeartbeatToken), timeout: 0.4)
+            mediaHeartbeatSent += 1
+            if mediaHeartbeatSent == 1 || mediaHeartbeatSent % 30 == 0 {
+                log("\(dashboard) → 媒体心跳 #\(mediaHeartbeatSent)（主动保活 10921）")
+            }
+        } catch {
+            condition.lock(); if mediaSocket === socket { mediaSocket = nil }; condition.unlock()
+            log("\(dashboard) 媒体心跳发送失败：\(error.localizedDescription)")
+        }
+    }
+
     /// 车机 0x104a0 给的通道：连上、带 pwd、把收到的内容打出来。
     private func connectCarDataChannels(ctrl: UInt16, data: UInt16, pwd: String) {
         let peer = targetIP
@@ -1359,6 +1402,10 @@ final class PxcConnection: @unchecked Sendable {
         resources.removeAll()
         let timers = Array(heartbeatTimers.values)
         heartbeatTimers.removeAll()
+        condition.lock()
+        mediaHeartbeatTimer?.cancel(); mediaHeartbeatTimer = nil; mediaSocket = nil
+        carDataSockets.forEach { $0.close() }; carDataSockets.removeAll()
+        condition.unlock()
         condition.broadcast()
         condition.unlock()
         timers.forEach { $0.cancel() }
