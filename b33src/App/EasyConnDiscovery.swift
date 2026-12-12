@@ -14,7 +14,7 @@ final class EasyConnDiscovery: NSObject, NetServiceBrowserDelegate, NetServiceDe
         self.expected = expected
         self.decodesVogeTXT = decodesVogeTXT
     }
-    static func find(expected: String?, timeout: Double = 4, decodesVogeTXT: Bool = false) -> Endpoint? {
+    static func find(expected: String?, timeout: Double = 1, decodesVogeTXT: Bool = false) -> Endpoint? {
         precondition(!Thread.isMainThread)
         let search = EasyConnDiscovery(expected: expected, decodesVogeTXT: decodesVogeTXT)
         DispatchQueue.main.async { search.browser.delegate = search; search.browser.searchForServices(ofType: "_EasyConn._tcp.", inDomain: "local.") }

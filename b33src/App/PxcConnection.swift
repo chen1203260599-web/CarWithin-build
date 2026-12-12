@@ -262,6 +262,19 @@ final class PxcConnection: @unchecked Sendable {
         try captureConfiguration(body).size
     }
 
+    struct CachedEndpoint { let address: String; let port: UInt16; let package: String }
+    private static let endpointLock = NSLock()
+    private static var endpointCache: [String: CachedEndpoint] = [:]
+
+    static func rememberEndpoint(_ endpoint: CachedEndpoint, for dashboard: String) {
+        endpointLock.lock(); endpointCache[dashboard] = endpoint; endpointLock.unlock()
+    }
+    static func cachedEndpoint(for dashboard: String) -> CachedEndpoint? {
+        guard !dashboard.isEmpty else { return nil }
+        endpointLock.lock(); defer { endpointLock.unlock() }
+        return endpointCache[dashboard]
+    }
+
     func start() throws {
         #if canImport(OpenCfMotoCore)
         if let legacy { try legacy.start(); return }
@@ -270,11 +283,18 @@ final class PxcConnection: @unchecked Sendable {
         if variant == .easyConnLegacy { throw TailingError.protocolFailure("EasyConn legacy requires OpenCfMotoCore") }
         #endif
         if discoversEasyConn {
-            // NS150LA and NS150GX (2025) hotspots use the fixed PXC probe port without mDNS.
-            if !variant.skipsEasyConnDiscovery, let endpoint = EasyConnDiscovery.find(
+            // 重连时绝不能每条都先等一遍 mDNS：真机日志里 10:47:26 判失败、10:47:31 才开始探测，
+            // 中间 5 秒全耗在 4 秒的 mDNS 超时上，车机早把 10920/10921 收干净了。
+            // 成功过一次就把端点记下来，之后直接复用，跳过发现。
+            let cacheKey = targetIP.isEmpty ? localIP : targetIP
+            if let cached = Self.cachedEndpoint(for: cacheKey), !variant.skipsEasyConnDiscovery {
+                targetIP = cached.address; probePort = cached.port; discoveryPackage = cached.package
+                log("EasyConn 复用上次端点 \(cached.address):\(cached.port)，跳过 mDNS")
+            } else if !variant.skipsEasyConnDiscovery, let endpoint = EasyConnDiscovery.find(
                 expected: targetIP.isEmpty ? nil : targetIP, decodesVogeTXT: variant == .voge250RR),
                 variant != .nwt150Pro2025 || TailingDiscovery.isOnSameSubnet(localIP: localIP, peerIP: endpoint.address) {
                 targetIP = endpoint.address; probePort = endpoint.port; discoveryPackage = endpoint.package
+                Self.rememberEndpoint(.init(address: endpoint.address, port: endpoint.port, package: endpoint.package), for: cacheKey)
                 log("EasyConn mDNS：\(endpoint.address):\(endpoint.port)，\(endpoint.package)")
             } else {
                 if targetIP.isEmpty { targetIP = Self.gateway(for: localIP) ?? "" }
