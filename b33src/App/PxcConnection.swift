@@ -98,6 +98,8 @@ final class PxcConnection: @unchecked Sendable {
     private var huid: String?
     private var signedMediaIdentity: Data?
     private var video: TailingSocket?
+    /// 车机在 0x104a0 里给出的投屏数据通道（ctrlPort/dataPort/pwd）。
+    private var carDataSockets: [TailingSocket] = []
     /// 10922 上收到 0x00020000 的那条连接（P2C 主动推送通道）。
     private var p2cChannel: TailingSocket?
     private var pendingSwitchFront = false
@@ -678,6 +680,19 @@ final class PxcConnection: @unchecked Sendable {
             // Match the instrument's empty acknowledgement without opening an update session.
             try reply(socket, request, payload: Data())
             log("\(dashboard) 收到 0x000104a0，已回复空确认 0x000104a1")
+        case Command.updateNotice where variant == .standard:
+            // 吉利 EC 的 0x104a0 不是普通更新通知：它带 ctrlPort/dataPort/pwd，
+            // 是车机开的第二条通道。以前我们只回空包，车机每次在它之后 6 秒就把 10920/10921 收掉。
+            // 这里按它给的参数主动连上去，并把收到的首包打出来，先看清它要什么。
+            try reply(socket, request, payload: Data())
+            let text = String(data: request.payload, encoding: .utf8) ?? ""
+            log("\(dashboard) 0x104a0 数据通道通知：\(text.prefix(240))")
+            if let object = try? TailingProtocol.object(request.payload),
+               let ctrl = (object["ctrlPort"] as? NSNumber)?.uint16Value,
+               let data = (object["dataPort"] as? NSNumber)?.uint16Value,
+               let pwd = object["pwd"] as? String {
+                connectCarDataChannels(ctrl: ctrl, data: data, pwd: pwd)
+            }
         case Command.queryTime where variant.usesWakeProbe:
             try reply(socket, request, payload: Self.timePayload())
         case Command.instrumentLog where acknowledgesInstrumentLog:
@@ -1155,6 +1170,38 @@ final class PxcConnection: @unchecked Sendable {
             }
         } else {
             try writeVideo(Data(repeating: 0, count: 4))
+        }
+    }
+
+    /// 车机 0x104a0 给的通道：连上、带 pwd、把收到的内容打出来。
+    private func connectCarDataChannels(ctrl: UInt16, data: UInt16, pwd: String) {
+        let peer = targetIP
+        let local = localIP
+        let label = dashboard
+        for (name, port) in [("ctrl", ctrl), ("data", data)] {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                do {
+                    let socket = try TailingSocket.create()
+                    try socket.connect(localIP: local, remoteIP: peer, port: port, timeout: 1.5)
+                    let hello = try TailingProtocol.json(["pwd": pwd])
+                    try socket.write(TailingProtocol.control(0x00010000, payload: hello), timeout: 1)
+                    self?.condition.lock(); self?.carDataSockets.append(socket); self?.condition.unlock()
+                    self?.log("\(label) 已连上车机 \(name)Port \(port)，已发送 pwd")
+                    // 把对端发来的内容打出来：看清这条通道到底走什么协议。
+                    DispatchQueue.global(qos: .utility).async { [weak self] in
+                        var first = true
+                        while true {
+                            guard let chunk = try? socket.readExactly(16, waitForFirstByte: true), !chunk.isEmpty else { return }
+                            if first {
+                                first = false
+                                self?.log("\(label) \(name)Port \(port) 首包：\(chunk.map { String(format: "%02x", $0) }.joined(separator: " "))")
+                            }
+                        }
+                    }
+                } catch {
+                    self?.log("\(label) 连接车机 \(name)Port \(port) 失败：\(error.localizedDescription)")
+                }
+            }
         }
     }
 
