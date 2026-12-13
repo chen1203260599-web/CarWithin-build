@@ -26,7 +26,6 @@ final class SameDeviceProbe {
 
     private var publicKey = ""
     private var wifiConfigurationSent = false
-    private var wifiFallbackSent = false
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, publicKey: String,
                expectsLocalControl: Bool = true) {
@@ -51,25 +50,6 @@ final class SameDeviceProbe {
                 guard let self, self.active, self.generation == run, !self.requested else { return }
                 self.finish(CWL("会话启动超时（链路={1}，认证={2}，识别={3}）", [String(describing: self.linked), String(describing: self.authenticated), String(describing: self.identified)]))
             }
-            // 10 秒还没有控制连接，多半是 iPhone 认为“配件 Wi-Fi”和当前网络不是一个，
-            // 于是根本不来连 7000。这时把 SSID 清空重发一次，让系统以当前网络为准再拉一次。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-                guard let self, self.active, self.generation == run, self.expectsLocalControl,
-                      !self.controlConnected, !self.wifiFallbackSent, let config = self.configuration else { return }
-                self.wifiFallbackSent = true
-                let empty = try? AccessoryMessages.WiFi(ssid: "", password: "", channel: config.wifiChannel)
-                guard let wifi = empty else { return }
-                do {
-                    try self.send(AccessoryMessages.accessoryWiFiConfiguration(ssid: "", password: "", channel: config.wifiChannel))
-                    self.onLog?(CWL("10 秒没有控制连接，已用空 SSID 重发无线配置"))
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                        guard let self, self.active, self.generation == run else { return }
-                        try? self.send(AccessoryMessages.startSession(address: config.address, port: config.port,
-                            deviceID: config.deviceID, publicKey: self.publicKey, wifi: wifi))
-                        self.onLog?(CWL("已用当前网络重新请求会话，等待 iPhone 连接"))
-                    }
-                } catch { self.onLog?(CWL("空 SSID 重发失败：{1}", [String(describing: error.localizedDescription)])) }
-            }
             DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
                 guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
                 self.finish(CWL("未收到 CarPlay 控制连接，请检查 Wi-Fi 名称和密码后重试。兼容信道通常可保持默认值。"))
@@ -79,7 +59,6 @@ final class SameDeviceProbe {
     func stop() {
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
-        wifiFallbackSent = false
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlConnected = false
     }
     func didConnectControl() {
@@ -115,7 +94,7 @@ final class SameDeviceProbe {
             wifiConfigurationSent = true
             // 熊猫是「无线配置写入 → 等回执 → 再 StartSession」。连发两条 iPhone 会当配置未落盘，
             // StartSession 被丢弃，表现就是一直停在等待连接。
-            onLog?(CWL("已写入无线配置（SSID={1}），等待其落盘后再请求会话", [wifi.ssid.isEmpty ? CWL("空（跟随当前网络）") : wifi.ssid]))
+            onLog?(CWL("已写入无线配置，等待其落盘后再请求会话"))
             let run = generation
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                 guard let self, self.active, self.generation == run else { return }

@@ -286,14 +286,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let connectionHelp = UILabel()
     private let logView = UITextView()
     private let videoSurface = H264Surface()
-    /// 当前真正连着的 Wi-Fi 名称。iOS 只有在“配件无线配置里的 SSID == 当前网络”时才会拉起 CarPlay 会话，
-    /// 一直用预设 SSID（车机那个）会导致在家里 Wi-Fi 上永远等不到 7000 的连接。
-    private var liveWiFiSSID: String?
-    private var liveWiFiSSIDFetchedAt: TimeInterval = 0
-    private var ssidRetryPending = false
     private let inlineVideoContainer = UIView()
     /// 待机时的牛牛开车卡通图（与 App 图标同一角色）；出画面后收起，改成 CarPlay 画面。
     private let heroArt = UIImageView(image: UIImage(named: "niuniu_drive"))
+    private let heroCard = UIStackView()
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
@@ -476,8 +472,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
-        // 提前把当前 Wi-Fi 名称取到手，启动时才有得用。
-        if ProcessInfo.processInfo.systemUptime - liveWiFiSSIDFetchedAt > 8 { refreshLiveSSID() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -567,6 +561,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroArt.translatesAutoresizingMaskIntoConstraints = false
         heroArt.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         heroArt.heightAnchor.constraint(equalTo: heroArt.widthAnchor, multiplier: 9.0 / 16.0).isActive = true
+        heroCard.addArrangedSubview(heroArt)
+        heroCard.axis = .vertical
+        heroCard.isLayoutMarginsRelativeArrangement = true
+        heroCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+        heroCard.backgroundColor = .secondarySystemGroupedBackground
+        heroCard.layer.cornerRadius = 24
+        heroCard.layer.cornerCurve = .continuous
         let titleStack = UIStackView(arrangedSubviews: [heroIcon, heading])
         titleStack.axis = .horizontal; titleStack.alignment = .center; titleStack.spacing = 14
         let statusIcon = UIImageView(image: UIImage(systemName: "circle.fill"))
@@ -585,13 +586,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startupHint.numberOfLines = 0
         startupHint.adjustsFontForContentSizeCategory = true
         startupHint.isHidden = true
-        let heroStack = UIStackView(arrangedSubviews: [heroArt, titleStack, explanation, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary])
+        let heroStack = UIStackView(arrangedSubviews: [titleStack, explanation, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary])
         heroStack.axis = .vertical; heroStack.spacing = 14
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
         heroStack.backgroundColor = .secondarySystemGroupedBackground
         heroStack.layer.cornerRadius = 24; heroStack.layer.cornerCurve = .continuous
-        let stack = UIStackView(arrangedSubviews: [heroStack])
+        let stack = UIStackView(arrangedSubviews: [heroStack, heroCard])
         configureSettingsControls()
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in self.applyAppearance() }
@@ -817,7 +818,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.log(CWL("视频已送入本机显示层"))
                     // 出画面就把待机插画收起来，界面切到 CarPlay 画面（全屏）。
-                    self.heroArt.isHidden = true
+                    self.heroCard.isHidden = true
                     self.showFullscreen()
                     self.updatePictureInPicturePolicy()
                 }
@@ -1617,7 +1618,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if needsNetworkDetails, !name.isEmpty {
             networkSummary.text = CWL("CarPlay Wi-Fi 预设：{1}", [String(describing: name)])
         } else if needsNetworkDetails {
-            networkSummary.text = CWL("任意 Wi-Fi 都能启动，预设只用于记录车机网络。")
+            networkSummary.text = CWL("请在设置中添加或选择 Wi-Fi 预设。")
         } else {
             networkSummary.text = CWL("让两台设备连接同一个 Wi-Fi。")
         }
@@ -1629,22 +1630,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard activeWiFiForm != nil else { return }
         refreshCurrentNetwork(requestPermission: true)
     }
-    /// 只取当前 Wi-Fi 名称，用于给 iPhone 的无线配置。
-    private func refreshLiveSSID(_ completion: (() -> Void)? = nil) {
-        guard canDetectWiFiName else { completion?(); return }
-        NEHotspotNetwork.fetchCurrent { [weak self] network in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if let ssid = network?.ssid, !ssid.isEmpty {
-                    if ssid != self.liveWiFiSSID { self.log("当前 Wi-Fi：\(ssid)") }
-                    self.liveWiFiSSID = ssid
-                }
-                self.liveWiFiSSIDFetchedAt = ProcessInfo.processInfo.systemUptime
-                completion?()
-            }
-        }
-    }
-
     private func refreshCurrentNetwork(requestPermission: Bool) {
         guard canDetectWiFiName, !running, !waitingForNetwork, !fetchingNetwork, needsNetworkDetails,
               requestPermission || (activeWiFiForm == nil && (ssidField.text ?? "").isEmpty) else { return }
@@ -1821,8 +1806,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             outputPort = nil
             httpsPort = nil
         }
-        // 任意 Wi-Fi 都能启动：只有 iPad 接收端才需要 Wi-Fi 名称/密码，本机 CarPlay 不再要求预设。
-        let requiresWiFiCredentials = modeControl.selectedSegmentIndex == 0 && needsNetworkDetails
+        let requiresWiFiCredentials = needsNetworkDetails
         guard !requiresWiFiCredentials || openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else {
             statusLabel.text = CWL("请输入 Wi-Fi 密码；开放网络请选择“无密码”。")
             revealSettings(wifi: true); return
@@ -1856,28 +1840,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 waitForLocalNetwork(waitingForVehicle: false)
                 return
             }
-            // iOS 拿“配件无线配置”里的 SSID 和当前网络比对，一致才愿意连 7000 起会话。
-            // 所以这里必须是当前真正连着的 Wi-Fi，不能是车机预设。
-            if liveWiFiSSID == nil || ProcessInfo.processInfo.systemUptime - liveWiFiSSIDFetchedAt > 8 {
-                if !ssidRetryPending {
-                    ssidRetryPending = true
-                    log(CWL("正在读取当前 Wi-Fi 名称…"))
-                    refreshLiveSSID { [weak self] in
-                        guard let self else { return }
-                        self.ssidRetryPending = false
-                        guard !self.running, !self.waitingForNetwork else { return }
-                        self.toggleReceiver()
-                    }
-                    return
-                }
-            }
-            let liveSSID = liveWiFiSSID ?? ""
-            let livePassword = liveSSID.isEmpty || liveSSID == (ssidField.text ?? "") ? password : ""
-            if !liveSSID.isEmpty && liveSSID != (ssidField.text ?? "") {
-                log(CWL("CarPlay 无线配置改用当前 Wi-Fi：{1}（IP {2}）", [liveSSID, address]))
-            }
             var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
-                ssid: liveSSID, password: livePassword, wifiChannel: channel, audioEnabled: audioEnabledForSession,
+                ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: audioEnabledForSession,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
@@ -1988,7 +1952,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             guard let self else { return }
             self.stop()
-            self.statusLabel.text = CWL("未获得 Wi-Fi 地址。请在系统设置加入任意 Wi-Fi 后重试。")
+            self.statusLabel.text = CWL("未获得 Wi-Fi 地址。请连接正确的 Wi-Fi 后重试。")
         }
     }
 
@@ -2057,7 +2021,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.stop(); keepAlive.stop(); skippedLocalVideo = false
         hideFullscreen(); videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
-        videoSurface.reset(); inlineVideoContainer.isHidden = true; heroArt.isHidden = false
+        videoSurface.reset(); inlineVideoContainer.isHidden = true; heroCard.isHidden = false
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         receiverBrowser.stop()
         modeControl.isEnabled = true
@@ -2115,6 +2079,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               UIApplication.shared.applicationState == .active, presentedViewController == nil,
               let endpoint = instrumentAutoStartEndpoint(), endpoint.key != instrumentAutoStartSuppressed else { return }
         // Validate all normal start requirements before sending an experimental discovery request.
+        if needsNetworkDetails {
+            guard !(ssidField.text ?? "").isEmpty, openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else { return }
+        }
 
         guard (1...196).contains(Int(channelField.text ?? "") ?? 36) else { return }
         instrumentAutoStartProbing = true
@@ -2161,7 +2128,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : local ? CWL("无需外接盒子，直接在这台 iPhone 上启动并显示 CarPlay。") : CWL("接收另一台 iPhone 的导航、音乐和触控画面。")
         connectionHelp.text = remote
             ? CWL("让 iPhone 和 iPad 连接同一个 Wi-Fi。")
-            : local ? CWL("连上任意 Wi-Fi 都能启动。要和车机投屏时，让 iPhone 加入车机自己的 Wi-Fi。")
+            : local ? CWL("先在系统设置连接 Wi-Fi，再在 CarWithin 选择对应预设。")
             : CWL("先启动此接收屏，再从另一台 iPhone 发起连接。")
         refreshNetworkSummary()
         refreshVideoOutputSummary()
