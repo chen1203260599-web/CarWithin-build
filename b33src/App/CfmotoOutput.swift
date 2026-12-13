@@ -181,6 +181,12 @@ final class CfmotoOutput {
                     queue.async { [self] in close() }
                     return
                 }
+                // 吉利 EC 的启动次序很重要：真机对比发现，车机探测一旦和 CarPlay 的 iAP2/SETUP 抢在同一秒，
+                // iPhone 会停在「会话已建立但不下发 /info 与视频流 SETUP」，界面就一直等画面。
+                // v85 之前是靠 4 秒 mDNS 超时碰巧让开了这段窗口；现在改成显式等首帧（最多 3 秒）。
+                if profile.pxcVariant == .standard, !waitForFirstCarPlayFrame(upTo: 3.0) {
+                    onLog("\(profile.label)3 秒内还没有 CarPlay 首帧，先启动车机链路（不阻塞）")
+                }
                 while active {
                     var attemptAddress = localAddress
                     if profile.pxcVariant == .easyConnLegacy, let since = disconnectedSince {
@@ -383,6 +389,17 @@ final class CfmotoOutput {
                 closeCurrentConnection()
                 queue.async { [self] in close() }
             }
+        }
+
+        /// 等 CarPlay 出首帧，最多 timeout 秒；只是为了让开车机链路别和 CarPlay 启动抢窗口。
+        private func waitForFirstCarPlayFrame(upTo timeout: TimeInterval) -> Bool {
+            let deadline = ProcessInfo.processInfo.systemUptime + timeout
+            while active {
+                if queue.sync(execute: { latest != nil }) { return true }
+                if ProcessInfo.processInfo.systemUptime >= deadline { return false }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            return false
         }
 
         // Do not open the dashboard pull queue until a decoded CarPlay frame is available.
