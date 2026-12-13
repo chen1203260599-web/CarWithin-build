@@ -59,6 +59,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         get { UserDefaults.standard.string(forKey: "pxcSoundRoute") ?? "bluetooth" }
         set { UserDefaults.standard.set(newValue, forKey: "pxcSoundRoute") }
     }
+    private var pxcSoundRouteTitle: String {
+        switch pxcSoundRoute {
+        case "phone": return CWL("iPhone 输出")
+        case "wifi": return CWL("Wi-Fi 伴音")
+        default: return CWL("车机蓝牙")
+        }
+    }
+    /// 真正决定 /info 里是否声明音频能力：只有“Wi-Fi 伴音”才声明，
+    /// 车机蓝牙和 iPhone 输出都不声明，把声音留给系统路由（A2DP），不跟车机抢。
+    private var audioEnabledForSession: Bool {
+        outputMode.usesInstrumentWiFi ? (pxcSoundRoute == "wifi") : (soundOutput != .phone)
+    }
     private var receivesAudioFromAnotherDevice: Bool { modeControl.selectedSegmentIndex == 0 }
     private var soundOutput: SoundOutput {
         if outputMode == .carLife || outputMode == .airPlay || outputMode.usesInstrumentWiFi { return .phone }
@@ -275,8 +287,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let logView = UITextView()
     private let videoSurface = H264Surface()
     private let inlineVideoContainer = UIView()
-    /// 待机时的牛牛开车插画；出画面后收起，改成 CarPlay 画面。
-    private let heroArt = UIImageView(image: UIImage(named: "niuniu_drive"))
+    /// 待机时的牛牛开车卡通动画；出画面后收起，改成 CarPlay 画面。
+    private let heroArt = NiuniuDriveView()
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
@@ -540,8 +552,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroIcon.contentMode = .scaleAspectFit
         heroIcon.widthAnchor.constraint(equalToConstant: 48).isActive = true
         heroIcon.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        heroArt.contentMode = .scaleAspectFit
-        heroArt.isAccessibilityElement = false
         heroArt.translatesAutoresizingMaskIntoConstraints = false
         heroArt.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         heroArt.heightAnchor.constraint(equalTo: heroArt.widthAnchor, multiplier: 234.0 / 400.0).isActive = true
@@ -1818,7 +1828,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
             var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
-                ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone,
+                ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: audioEnabledForSession,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
@@ -1863,7 +1873,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let addresses = ReceiverConfiguration.localIPv4Addresses()
         if !addresses.contains(ipField.text ?? "") { ipField.text = browserAddress ?? addresses.first }
         var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: ipField.text ?? "",
-            ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone,
+            ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: audioEnabledForSession,
             videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
             deviceID: ReceiverConfiguration.persistentDeviceID())
         configureDisplay(&config)
@@ -2815,6 +2825,7 @@ extension ReceiverViewController {
                     }) { [unowned self] in self.displayPage() },
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
                     .page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: { [unowned self] in
+                        if self.outputMode.usesInstrumentWiFi { return self.pxcSoundRouteTitle }
                         switch self.soundOutput {
                         case .carWithin: return CWL("接收设备播放")
                         case .phone: return CWL("iPhone 输出")
@@ -3022,8 +3033,10 @@ extension ReceiverViewController {
         var rows: [SettingsRow] = []
         for (key, title, icon, note) in options {
             var row = SettingsRow.action(CWL(title), icon: (icon, .systemOrange)) { [unowned self] in
+                guard self.pxcSoundRoute != key else { return }
                 self.pxcSoundRoute = key
-                self.alert(CWL("已切换声音路由"), CWL("停止并重新启动 CarPlay 后生效。"))
+                self.log("声音路由已切换为：\(title)")
+                self.reloadVisibleSettings()
             }
             row.subtitle = { note }
             row.checked = { [unowned self] in self.pxcSoundRoute == key }
@@ -3800,5 +3813,123 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
                 UserDefaults.standard.set(png, forKey: Self.customVehicleIconKey)
             }
         }
+    }
+}
+
+
+/// 待机页的「牛牛开车」卡通动画：小车随路面轻微颠簸、车下虚线往后跑、车尾速度线飘动。
+/// 纯图层动画，不占内存也不耗电，暗色模式下插画自带透明底。
+final class NiuniuDriveView: UIView {
+    private let car = UIImageView(image: UIImage(named: "niuniu_drive"))
+    private let road = CAShapeLayer()
+    private let puffs = (0..<3).map { _ in UIView() }
+    private var animating = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isAccessibilityElement = false
+        isUserInteractionEnabled = false
+        clipsToBounds = false
+        car.contentMode = .scaleAspectFit
+        car.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(car)
+        NSLayoutConstraint.activate([
+            car.leadingAnchor.constraint(equalTo: leadingAnchor),
+            car.trailingAnchor.constraint(equalTo: trailingAnchor),
+            car.topAnchor.constraint(equalTo: topAnchor),
+            car.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        road.strokeColor = UIColor.tertiaryLabel.cgColor
+        road.lineWidth = 2
+        road.lineCap = .round
+        road.lineDashPattern = [12, 10]
+        road.fillColor = nil
+        layer.addSublayer(road)
+        for puff in puffs {
+            puff.backgroundColor = UIColor.tertiaryLabel.withAlphaComponent(0.45)
+            puff.layer.cornerRadius = 2
+            puff.alpha = 0
+            addSubview(puff)
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let roadY = bounds.height - 5
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: 6, y: roadY))
+        path.addLine(to: CGPoint(x: bounds.width - 6, y: roadY))
+        road.path = path.cgPath
+        road.lineWidth = 2
+        for (index, puff) in puffs.enumerated() {
+            let width: CGFloat = 14
+            puff.frame = CGRect(x: 2, y: bounds.height * 0.62 + CGFloat(index) * 9, width: width, height: 3)
+        }
+        if animating { startAnimations() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopAnimations() } else if !isHidden { startAnimations() }
+    }
+
+    override var isHidden: Bool {
+        didSet { if isHidden { stopAnimations() } else if window != nil { startAnimations() } }
+    }
+
+    private func startAnimations() {
+        animating = true
+        guard layer.animation(forKey: "bob") == nil else { return }
+
+        // 悬挂颠簸：上下 3pt + 轻转 1.2°，看起来像在开。
+        let bob = CAKeyframeAnimation(keyPath: "transform.translation.y")
+        bob.values = [0, -3.2, -0.6, 0]
+        bob.keyTimes = [0, 0.35, 0.75, 1]
+        bob.duration = 0.85
+        bob.repeatCount = .infinity
+        bob.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        car.layer.add(bob, forKey: "bob")
+
+        let tilt = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        tilt.values = [0, 0.021, 0, -0.014, 0]
+        tilt.keyTimes = [0, 0.25, 0.5, 0.78, 1]
+        tilt.duration = 2.4
+        tilt.repeatCount = .infinity
+        car.layer.add(tilt, forKey: "tilt")
+
+        // 路面虚线往后跑。
+        let phase = CABasicAnimation(keyPath: "lineDashPhase")
+        phase.fromValue = 0
+        phase.toValue = -44
+        phase.duration = 0.55
+        phase.repeatCount = .infinity
+        road.add(phase, forKey: "run")
+
+        // 车尾速度线：一条一条飘出去。
+        for (index, puff) in puffs.enumerated() {
+            let delay = Double(index) * 0.26
+            let travel = CABasicAnimation(keyPath: "transform.translation.x")
+            travel.fromValue = bounds.width * 0.18
+            travel.toValue = -bounds.width * 0.10
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0, 0.8, 0.8, 0]
+            fade.keyTimes = [0, 0.2, 0.6, 1]
+            for (animation, key) in [(travel as CAAnimation, "travel"), (fade as CAAnimation, "fade")] {
+                animation.duration = 1.1
+                animation.beginTime = CACurrentMediaTime() + delay
+                animation.repeatCount = .infinity
+                puff.layer.add(animation, forKey: key)
+            }
+        }
+    }
+
+    private func stopAnimations() {
+        animating = false
+        car.layer.removeAnimation(forKey: "bob")
+        car.layer.removeAnimation(forKey: "tilt")
+        road.removeAnimation(forKey: "run")
+        puffs.forEach { $0.layer.removeAllAnimations() }
     }
 }
