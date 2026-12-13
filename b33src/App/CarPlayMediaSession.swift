@@ -157,7 +157,17 @@ final class CarPlayMediaSession {
             for request in try self.eventParser.append(cipher.receive(bytes)) {
                 if request.method.hasPrefix("RTSP/") || request.method.hasPrefix("HTTP/") {
                     // Answer to one of our commands; only failures are worth a log line.
-                    if request.target != "200" { self.onLog?(CWL("iPhone 拒绝了事件命令（状态 {1}，CSeq {2}）", [String(describing: request.target), String(describing: request.headers["cseq"] ?? "?")])) }
+                    if request.target != "200" {
+                        self.onLog?(CWL("iPhone 拒绝了一条命令：{1} / {2}（CSeq {3}）", [String(describing: request.method), String(describing: request.target), String(describing: request.headers["cseq"] ?? "?")]))
+                        if let pending = self.pendingCommand, self.commandRetries < 2 {
+                            self.commandRetries += 1
+                            self.commandRetriesAt = ProcessInfo.processInfo.systemUptime
+                            self.onLog?(CWL("重发上一条命令（{1}，第 {2} 次）", [pending.label, String(describing: self.commandRetries)]))
+                            _ = self.sendCommandRaw(pending.body, label: pending.label)
+                        }
+                    } else {
+                        self.pendingCommand = nil; self.commandRetries = 0
+                    }
                     continue
                 }
                 try connection.send(cipher.encrypt(RTSPResponse().encoded(for: request)))
@@ -165,7 +175,14 @@ final class CarPlayMediaSession {
         }
         connection.onClose = { [weak self] in self?.event = nil; self?.eventCipher = nil; self?.onLog?(CWL("事件通道已关闭")) }
         connection.start()
-        flushNightMode()
+        // 新会话的 CSeq 必须从 1 重新开始，接着上一轮的号会被 iPhone 当乱序直接 408。
+        cseq = 0
+        // 夜间模式别在 SETUP 回执的同一拍里发：真机日志里它一压上去，iPhone 5 秒后才回 408，
+        // 然后 GET /info 之后再也不来 RECORD，画面全黑。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.hasEventChannel else { return }
+            self.flushNightMode()
+        }
     }
     var hasEventChannel: Bool { event != nil && eventCipher != nil }
     /// Full multitouch state: every slot is reported each time; missing slots report up.
@@ -211,10 +228,22 @@ final class CarPlayMediaSession {
     }
 
     /// Car-initiated command on the encrypted event channel (same framing as HID reports).
+    struct PendingCommand { let body: Data; let label: String }
+    private var pendingCommand: PendingCommand?
+    private var commandRetries = 0
+    private var commandRetriesAt: TimeInterval = 0
+
     private func sendCommand(_ command: [String: Any], label: String) -> Bool {
+        guard let event, eventCipher != nil else { return false }
+        guard let body = try? PropertyListSerialization.data(fromPropertyList: command, format: .binary, options: 0) else { return false }
+        pendingCommand = PendingCommand(body: body, label: label)
+        commandRetries = 0
+        return sendCommandRaw(body, label: label)
+    }
+
+    private func sendCommandRaw(_ body: Data, label: String) -> Bool {
         guard let event, let eventCipher else { return false }
         do {
-            let body = try PropertyListSerialization.data(fromPropertyList: command, format: .binary, options: 0)
             cseq += 1
             let header = "POST /command RTSP/1.0\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\nCSeq: \(cseq)\r\n\r\n"
             try event.send(eventCipher.encrypt(Data(header.utf8) + body))

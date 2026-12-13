@@ -66,11 +66,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         default: return CWL("车机蓝牙")
         }
     }
-    /// /info 里必须声明音频能力，否则 iOS 16 不会把 CarPlay 主屏会话拉起来（真机 07:35 日志：
-    /// 音频未声明 → 只来了 entity=2 的 modesChanged，永远没有 SETUP streams，画面永远黑）。
-    /// 声音路由仍由“声音输出”设置决定，不靠这个字段。
+    /// 只有“Wi-Fi 伴音”才声明音频能力；车机蓝牙 / iPhone 输出都不声明，
+    /// 声音留给系统路由（A2DP），避免和车机抢路由把整场 CarPlay 拆掉。
+    /// 真机日志证明：音频声明与否都不影响视频流 RECORD（07:35 与 07:43 两次都卡在同一步）。
     private var audioEnabledForSession: Bool {
-        outputMode.usesInstrumentWiFi ? true : (soundOutput != .phone)
+        outputMode.usesInstrumentWiFi ? (pxcSoundRoute == "wifi") : (soundOutput != .phone)
     }
     private var receivesAudioFromAnotherDevice: Bool { modeControl.selectedSegmentIndex == 0 }
     private var soundOutput: SoundOutput {
@@ -1879,6 +1879,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 var live = config; live.port = port
                 self.controlBrowser.start()
                 self.sameDevice.start(configuration: live, identity: identity, publicKey: airPlayKey ?? "")
+                self.watchFirstFrame(startupID: startupID)
             }
             prepareExternalOutput(configuration: config)
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer)
@@ -2279,6 +2280,21 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         restartCarPlay(reason: reason, forPerformance: true)
     }
+    /// 握手走完但 8 秒还不出画面：多半是 iPhone 侧会话卡住（日志里表现为 SETUP 后只来 /info、
+    /// 再也不来 RECORD）。这时整轮重开本机 CarPlay，让 iOS 重新走 0x4300 → SETUP → RECORD。
+    private func watchFirstFrame(startupID: UUID) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+            guard let self, self.running, self.localStartupID == startupID, !self.displayedVideo else { return }
+            guard self.autoRestarts < 2 else {
+                self.log(CWL("8 秒仍无画面，自动重开已达上限，等待手动重试"))
+                return
+            }
+            self.autoRestarts += 1
+            self.log(CWL("8 秒仍无画面，重开本机 CarPlay 会话（第 {1} 次）", [String(describing: self.autoRestarts)]))
+            self.restartCarPlay(reason: CWL("8 秒无画面"))
+        }
+    }
+
     private func restartCarPlay(reason: String, forPerformance: Bool = false) {
         guard running, modeControl.selectedSegmentIndex == 1 else { return }
         if forPerformance {

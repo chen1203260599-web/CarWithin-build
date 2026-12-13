@@ -482,7 +482,9 @@ final class NativeReceiver {
     private func startSignalingKeepAlive(connection: NWConnection, id: UUID, state: SessionState) {
         state.keepAlive?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 2, repeating: 2)
+        // 握手（SETUP / GET info / 视频流 SETUP / RECORD）都在前几秒里跑，OPTIONS 这时插进去
+        // 只会让 iPhone 判乱序回 408；等握手过去再开始保活。
+        timer.schedule(deadline: .now() + 10, repeating: 2)
         timer.setEventHandler { [weak self, weak connection, weak state] in
             guard let self, let state, let connection, self.connections[id] != nil else { return }
             state.keepAliveCSeq += 1
