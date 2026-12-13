@@ -286,6 +286,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let connectionHelp = UILabel()
     private let logView = UITextView()
     private let videoSurface = H264Surface()
+    /// 当前真正连着的 Wi-Fi 名称。iOS 只有在“配件无线配置里的 SSID == 当前网络”时才会拉起 CarPlay 会话，
+    /// 一直用预设 SSID（车机那个）会导致在家里 Wi-Fi 上永远等不到 7000 的连接。
+    private var liveWiFiSSID: String?
+    private var liveWiFiSSIDFetchedAt: TimeInterval = 0
+    private var ssidRetryPending = false
     private let inlineVideoContainer = UIView()
     /// 待机时的牛牛开车卡通图（与 App 图标同一角色）；出画面后收起，改成 CarPlay 画面。
     private let heroArt = UIImageView(image: UIImage(named: "niuniu_drive"))
@@ -471,6 +476,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
+        // 提前把当前 Wi-Fi 名称取到手，启动时才有得用。
+        if ProcessInfo.processInfo.systemUptime - liveWiFiSSIDFetchedAt > 8 { refreshLiveSSID() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -1622,6 +1629,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard activeWiFiForm != nil else { return }
         refreshCurrentNetwork(requestPermission: true)
     }
+    /// 只取当前 Wi-Fi 名称，用于给 iPhone 的无线配置。
+    private func refreshLiveSSID(_ completion: (() -> Void)? = nil) {
+        guard canDetectWiFiName else { completion?(); return }
+        NEHotspotNetwork.fetchCurrent { [weak self] network in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let ssid = network?.ssid, !ssid.isEmpty {
+                    if ssid != self.liveWiFiSSID { self.log("当前 Wi-Fi：\(ssid)") }
+                    self.liveWiFiSSID = ssid
+                }
+                self.liveWiFiSSIDFetchedAt = ProcessInfo.processInfo.systemUptime
+                completion?()
+            }
+        }
+    }
+
     private func refreshCurrentNetwork(requestPermission: Bool) {
         guard canDetectWiFiName, !running, !waitingForNetwork, !fetchingNetwork, needsNetworkDetails,
               requestPermission || (activeWiFiForm == nil && (ssidField.text ?? "").isEmpty) else { return }
@@ -1833,8 +1856,28 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 waitForLocalNetwork(waitingForVehicle: false)
                 return
             }
+            // iOS 拿“配件无线配置”里的 SSID 和当前网络比对，一致才愿意连 7000 起会话。
+            // 所以这里必须是当前真正连着的 Wi-Fi，不能是车机预设。
+            if liveWiFiSSID == nil || ProcessInfo.processInfo.systemUptime - liveWiFiSSIDFetchedAt > 8 {
+                if !ssidRetryPending {
+                    ssidRetryPending = true
+                    log(CWL("正在读取当前 Wi-Fi 名称…"))
+                    refreshLiveSSID { [weak self] in
+                        guard let self else { return }
+                        self.ssidRetryPending = false
+                        guard !self.running, !self.waitingForNetwork else { return }
+                        self.toggleReceiver()
+                    }
+                    return
+                }
+            }
+            let liveSSID = liveWiFiSSID ?? ""
+            let livePassword = liveSSID.isEmpty || liveSSID == (ssidField.text ?? "") ? password : ""
+            if !liveSSID.isEmpty && liveSSID != (ssidField.text ?? "") {
+                log(CWL("CarPlay 无线配置改用当前 Wi-Fi：{1}（IP {2}）", [liveSSID, address]))
+            }
             var config = ReceiverConfiguration(name: nameField.text ?? "CarWithin", address: address,
-                ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: audioEnabledForSession,
+                ssid: liveSSID, password: livePassword, wifiChannel: channel, audioEnabled: audioEnabledForSession,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
             if !restartingAutomatically { autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil }
