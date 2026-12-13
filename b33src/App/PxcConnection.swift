@@ -109,6 +109,11 @@ final class PxcConnection: @unchecked Sendable {
     private var signalingHeartbeatSent = 0
     /// 车机用 0x10600 发 ["exit"] 让我们退出镜像页（倒车、切主页都会发）。
     private var carLeftScreenUntil: TimeInterval = 0
+    /// 车机倒车/切屏（0x10460 reversing=4112/4113）。熊猫 1.0.7 的做法：
+    /// 4112 进入 → 暂停送帧；4113 离开 → 恢复送帧，若车机回来不拉帧，主动拉起画面。
+    private var reversing = false
+    private var reverseBeganAt: TimeInterval = 0
+    private var pullsAtReverseEnd = 0
     private var mediaHeartbeatSent = 0
     private var mediaHeartbeatToken: UInt32 = 0
     /// 10922 上收到 0x00020000 的那条连接（P2C 主动推送通道）。
@@ -747,8 +752,21 @@ final class PxcConnection: @unchecked Sendable {
             try reply(socket, request, payload: payload)
             log("\(dashboard) 仪表查询时间 → 回 0x00010451（\(payload.count) 字节）")
         case 0x10460:
-            let code = (try? TailingProtocol.object(request.payload))?["bluetooth"] as? Int ?? 0
-            log("\(dashboard) 车机状态 0x10460 bluetooth=\(code) → 回 0x10461 空")
+            // 车机状态里除了蓝牙，还有倒车/切屏位（熊猫日志：车机状态 0x10460 reversing=…）。
+            // 4112 = 进入倒车/切走，4113 = 离开。以前我们只读 bluetooth，倒车这段完全没接住。
+            let object = (try? TailingProtocol.object(request.payload)) ?? [:]
+            let code = (object["bluetooth"] as? Int) ?? 0
+            let reverseRaw = (object["reversing"] as? NSNumber)?.intValue
+                ?? (object["reverse"] as? NSNumber)?.intValue
+                ?? (object["backCar"] as? NSNumber)?.intValue
+            log("\(dashboard) 车机状态 0x10460 reversing=\(reverseRaw.map(String.init) ?? "-") bluetooth=\(code) → 回 0x10461 空")
+            if let reverseRaw {
+                switch reverseRaw {
+                case 4112 where !reversing: beginReversing()
+                case 4113 where reversing: endReversing(socket)
+                default: break
+                }
+            }
             try reply(socket, request, payload: Data())
         case 0x10060, 0x100A0, 0x200F0:
             // 伴音/车机录音回环：只做回执，避免车机等 ACK 判链路失活。
@@ -815,6 +833,75 @@ final class PxcConnection: @unchecked Sendable {
         log("\(dashboard) 仪表时间查询（\(payload.count) 字节）→ 回 0x\(String(replyCommand, radix: 16))（\(out.count) 字节，\(echo ? "回显" : "本机时间")）")
     }
 
+    /// 车机进倒车（或切到倒车影像页）：暂停送真实帧，只维持小包，别灌满它的解码缓冲。
+    private func beginReversing() {
+        condition.lock()
+        reversing = true
+        reverseBeganAt = ProcessInfo.processInfo.systemUptime
+        condition.unlock()
+        log("\(dashboard) ★ 车机进入倒车/切走（4112），暂停送帧，等它回来")
+    }
+
+    /// 车机离开倒车：恢复送帧；如果它回来却不拉帧，主动把画面拉起来（熊猫同款做法）。
+    private func endReversing(_ socket: TailingSocket) {
+        let began = reverseBeganAt
+        condition.lock()
+        reversing = false
+        pullsAtReverseEnd = framesSent
+        let sent = framesSent
+        condition.unlock()
+        log(String(format: "\(dashboard) ★ 车机离开倒车/切走（4113），恢复送帧（倒车持续 %.1f 秒，累计 %d 帧）",
+                   ProcessInfo.processInfo.systemUptime - began, sent))
+        // 车机倒完车常常停在原来的页面不再拉帧：3 秒内没有新帧就主动通知它重新开投屏。
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self else { return }
+            self.condition.lock()
+            let stalled = !self.closed && self.framesSent == self.pullsAtReverseEnd
+            let current = self.controlSocket
+            self.condition.unlock()
+            guard stalled, let current else { return }
+            self.log("\(dashboard) 倒车回来没拉帧，主动拉起画面")
+            self.requestMirrorRestart(current, reason: "倒车结束")
+        }
+    }
+
+    /// 主动发一条 0x00010011（本机客户端信息，带 mirrorRequestReconnect），让车机重新开投屏。
+    private func requestMirrorRestart(_ socket: TailingSocket, reason: String) {
+        do {
+            condition.lock(); let identity = self.identity; condition.unlock()
+            guard let identity else { return }
+            var object = clientInfoFields(identity: identity)
+            object["mirrorRequestReconnect"] = true
+            try socket.write(TailingProtocol.control(Command.clientInfo &+ 1, payload: try TailingProtocol.json(object)))
+            log("\(dashboard) \(reason)：拉起画面的通知已发出，等仪表回连并继续拉帧")
+        } catch {
+            log("\(dashboard) \(reason)：重连通知失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 本机客户端信息（0x00010011 / 重新拉起画面时都会用到）。
+    private func clientInfoFields(identity: TailingIdentity, supportFunction: Int = 0) -> [String: Any] {
+        var object: [String: Any] = [
+            "pxcVersion": "1.0.2",
+            "phoneUUID": identity.phoneID,
+            "phoneBrand": "Apple",
+            "phoneModel": phone.model,
+            "phoneOsVersion": phone.systemVersion,
+            "phoneOs": variant.packageName == nil ? "iOS" : "Android",
+            "package": packageOverride ?? variant.packageName ?? (variant == .cfmoto800MTX ? discoveryPackage : nil) ?? phone.package,
+            "versionCode": variant == .ns125la ? 100 : phone.versionCode,
+            "token": 0,
+            "pubkey": (try? identity.publicKey().base64EncodedString()) ?? "",
+            "bluetoothName": "",
+            "supportH264IFrame": true,
+            "supportFunction": variant == .cfmoto800MTX ? 128 : (variant == .ns125la ? supportFunction : 0),
+            "appVersionFingerPrint": variant == .ns125la ? "1.0.0" : "carwithin"
+        ]
+        if variant == .cfmoto800MTX { object["supportSyncCorrectTime"] = false }
+        if variant.packageName != nil { object["supportFunctionEx"] = 0 }
+        return object
+    }
+
     private func clientInfo(_ socket: TailingSocket, _ request: TailingProtocol.Control) throws {
         let encoded = String(data: request.payload, encoding: .utf8) ?? ""
         if variant != .voge250RR { log("\(dashboard) ★ 仪表自报身份：\(encoded.prefix(240))") }
@@ -830,25 +917,8 @@ final class PxcConnection: @unchecked Sendable {
         guard let identity else { throw TailingError.closed }
         let supportFunction = (object["supportFunction"] as? NSNumber)?.intValue ?? 0
         let signature = try identity.sign(huid)
-        var replyObject: [String: Any] = [
-            "pxcVersion": "1.0.2",
-            "phoneUUID": identity.phoneID,
-            "phoneBrand": "Apple",
-            "phoneModel": phone.model,
-            "phoneOsVersion": phone.systemVersion,
-            "phoneOs": variant.packageName == nil ? "iOS" : "Android",
-            "package": packageOverride ?? variant.packageName ?? (variant == .cfmoto800MTX ? discoveryPackage : nil) ?? phone.package,
-            "versionCode": variant == .ns125la ? 100 : phone.versionCode,
-            "token": 0,
-            "pubkey": try identity.publicKey().base64EncodedString(),
-            "encryptedHUID": signature.base64EncodedString(),
-            "bluetoothName": "",
-            "supportH264IFrame": true,
-            "supportFunction": variant == .cfmoto800MTX ? 128 : (variant == .ns125la ? supportFunction : 0),
-            "appVersionFingerPrint": variant == .ns125la ? "1.0.0" : "carwithin"
-        ]
-        if variant == .cfmoto800MTX { replyObject["supportSyncCorrectTime"] = false }
-        if variant.packageName != nil { replyObject["supportFunctionEx"] = 0 }
+        var replyObject = clientInfoFields(identity: identity, supportFunction: supportFunction)
+        replyObject["encryptedHUID"] = signature.base64EncodedString()
         if variant == .zontes150D {
             condition.lock()
             signedMediaIdentity = signature
@@ -1142,7 +1212,13 @@ final class PxcConnection: @unchecked Sendable {
         }
         condition.lock()
         let leftScreen = ProcessInfo.processInfo.systemUptime < carLeftScreenUntil
+        let reversingNow = reversing
         condition.unlock()
+        if reversingNow {
+            // 车机在倒车影像页：真实帧一律不发，只回一颗小包维持链路。
+            try sendEmptyFrame()
+            return
+        }
         if leftScreen {
             // 车机已退出镜像页：继续灌真实帧只会换来 RST，回一颗小包维持链路即可。
             try sendEmptyFrame()
