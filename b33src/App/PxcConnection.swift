@@ -107,6 +107,8 @@ final class PxcConnection: @unchecked Sendable {
     private var mediaHeartbeatTimer: DispatchSourceTimer?
     private var signalingHeartbeatTimer: DispatchSourceTimer?
     private var signalingHeartbeatSent = 0
+    /// 车机用 0x10600 发 ["exit"] 让我们退出镜像页（倒车、切主页都会发）。
+    private var carLeftScreenUntil: TimeInterval = 0
     private var mediaHeartbeatSent = 0
     private var mediaHeartbeatToken: UInt32 = 0
     /// 10922 上收到 0x00020000 的那条连接（P2C 主动推送通道）。
@@ -984,6 +986,21 @@ final class PxcConnection: @unchecked Sendable {
             let payload = try TailingProtocol.json(["state": 0])
             try socket.write(TailingProtocol.auxiliary(Command.configExtend + 1, token: request.token, payload: payload))
             log("\(dashboard) 扩展采集配置 \(request.payload.count) 字节 → 回 97")
+        case Command.syncTime:
+            let text = String(data: request.payload, encoding: .utf8) ?? ""
+            if text.contains("exit") {
+                // 车机要求退出镜像页（倒车 / 回主页）：它紧接着会关 10920。
+                // 我们如果继续按 60 次/秒推帧，对端已关的 socket 会被内核回 RST(54)，
+                // 车机侧就当成链路异常，倒车结束后要重新整轮握手，看起来就是“倒车就断开”。
+                condition.lock()
+                carLeftScreenUntil = ProcessInfo.processInfo.systemUptime + 8
+                videoNeedsKeyframe = true
+                condition.unlock()
+                log("\(dashboard) ★ 车机要求退出镜像页 0x00010600 \(text.prefix(40))，静默 8 秒等它切换")
+            } else if !text.isEmpty {
+                log("\(dashboard) 车机时间/状态同步 0x00010600 \(text.prefix(40))")
+            }
+            try reply(socket, request, payload: Data())
         case Command.dataStart:
             if variant == .voge250RR {
                 try vogeVideoLock.withLock {
@@ -1122,6 +1139,14 @@ final class PxcConnection: @unchecked Sendable {
         } else {
             packet.appendLE(UInt32(accessUnit.count))
             packet.append(accessUnit)
+        }
+        condition.lock()
+        let leftScreen = ProcessInfo.processInfo.systemUptime < carLeftScreenUntil
+        condition.unlock()
+        if leftScreen {
+            // 车机已退出镜像页：继续灌真实帧只会换来 RST，回一颗小包维持链路即可。
+            try sendEmptyFrame()
+            return
         }
         condition.lock()
         let needsKey = videoNeedsKeyframe

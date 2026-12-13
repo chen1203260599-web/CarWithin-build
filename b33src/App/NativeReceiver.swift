@@ -214,9 +214,11 @@ final class NativeReceiver {
                                      onLog: { [weak self] in self?.log($0) },
                                      requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("牛牛车机解码恢复")) },
                                      onGiveUp: { [weak self] in
-                                         self?.queue.async { [weak self] in
-                                             self?.fail(CWL("牛牛车机持续连接失败超过 3 分钟，已停止 CarPlay"))
-                                         }
+                                         // build 99：车机长时间连不上时再也不停 CarPlay。
+                                         // 倒车、车机重启、进设置页都会让它把三个端口关掉，
+                                         // 原来 3 分钟就 fail() → 停 CarPlay，用户看到的就是“倒车后要重开”。
+                                         // 现在只记一行，链路继续在探测循环里等它回连。
+                                         self?.log(CWL("牛牛车机已 3 分钟没有回连，继续重探测（不停 CarPlay）"))
                                      })
             }
             if configuration.pandaEnabled, let target = configuration.pandaAddress {
