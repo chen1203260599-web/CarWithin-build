@@ -102,7 +102,11 @@ final class PxcConnection: @unchecked Sendable {
     private var carDataSockets: [TailingSocket] = []
     /// 10921 媒体通道：车机只在开头发一次心跳，之后要手机自己每秒发 64 维持。
     private var mediaSocket: TailingSocket?
+    /// 10922 控制通道：车机会开两条，信令心跳发在最新的那条上。
+    private var controlSocket: TailingSocket?
     private var mediaHeartbeatTimer: DispatchSourceTimer?
+    private var signalingHeartbeatTimer: DispatchSourceTimer?
+    private var signalingHeartbeatSent = 0
     private var mediaHeartbeatSent = 0
     private var mediaHeartbeatToken: UInt32 = 0
     /// 10922 上收到 0x00020000 的那条连接（P2C 主动推送通道）。
@@ -481,7 +485,14 @@ final class PxcConnection: @unchecked Sendable {
                         condition.lock(); mediaSocket = socket; condition.unlock()
                         startMediaHeartbeat()
                     }
-                    if port == Port.control { socket.limitSendBuffer(64 * 1_024) }
+                    if port == Port.control {
+                        socket.limitSendBuffer(64 * 1_024)
+                        condition.lock()
+                        let stale = controlSocket
+                        controlSocket = socket
+                        condition.unlock()
+                        if stale !== socket { /* 只保留最新一条用于信令保活 */ }
+                    }
                 }
                 if variant == .voge250RR {
                     condition.lock()
@@ -615,6 +626,7 @@ final class PxcConnection: @unchecked Sendable {
         switch request.command {
         case Command.channelControl:
             try reply(socket, request, payload: Data())
+            startSignalingHeartbeat(socket)
             if variant.usesWakeProbe { log("\(dashboard) 主控制通道握手 0x00010000 → 0x00010001") }
             if variant.sendsControlHeartbeat { startControlHeartbeat(socket, label: "CAR_CTRL") }
         case Command.channelData:
@@ -1179,6 +1191,42 @@ final class PxcConnection: @unchecked Sendable {
             }
         } else {
             try writeVideo(Data(repeating: 0, count: 4))
+        }
+    }
+
+    /// 车机只在自己那一侧每 3 秒发 0x70000000 心跳、等我们回 0x70000001。
+    /// 熊猫 1.0.7 是双向的：自己也会按时发 0x70000000，车机回 0x70000001。
+    /// 只被动应答时，车机一侧"配件活性"判定只靠它自己的轮询，一旦它把 10920 回收，
+    /// 就没有任何由我们主动发出的信令能把它留在会话里。这里补上我们自己的信令保活。
+    private func startSignalingHeartbeat(_ socket: TailingSocket) {
+        condition.lock()
+        let already = signalingHeartbeatTimer != nil
+        if !already {
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "CarWithin.pxc.signaling"))
+            timer.schedule(deadline: .now() + 2, repeating: 2)
+            timer.setEventHandler { [weak self] in self?.sendSignalingHeartbeat() }
+            signalingHeartbeatTimer = timer
+            timer.resume()
+        }
+        condition.unlock()
+        if !already { log("\(dashboard) 已开启控制通道信令保活（10922，每 2 秒 0x70000000）") }
+    }
+
+    private func sendSignalingHeartbeat() {
+        condition.lock()
+        let closed = self.closed
+        let control = controlSocket
+        condition.unlock()
+        guard !closed, let control else { return }
+        do {
+            try control.write(TailingProtocol.control(Command.heartbeat), timeout: 1)
+            signalingHeartbeatSent += 1
+            if signalingHeartbeatSent == 1 || signalingHeartbeatSent % 30 == 0 {
+                log("\(dashboard) → 信令心跳 #\(signalingHeartbeatSent)（主动保活 10922）")
+            }
+        } catch {
+            // 信令心跳失败不判整场失败：车机会立刻回连，等在 10920 的窗口里接住就行。
+            if signalingHeartbeatSent == 0 { log("\(dashboard) 信令心跳发送失败：\(error.localizedDescription)") }
         }
     }
 

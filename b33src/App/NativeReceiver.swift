@@ -450,10 +450,38 @@ final class NativeReceiver {
         #endif
         localSkipping = false; keyframeWantedSince = nil; keyframeLastSent = nil; keyframeAttempts = 0
         touchSlots.reset()
+        for state in sessions.values { state.keepAlive?.cancel(); state.keepAlive = nil }
         for connection in connections.values { connection.cancel() }
         connections.removeAll()
         sessions.values.forEach { $0.media?.stop() }; sessions.removeAll()
     }
+    /// CarPlay 信令保活。
+    ///
+    /// 真机 20:46~20:47 那轮：车机 10920 在 6 秒节律上断掉后，我们只是「等回连」，
+    /// RTSP 控制通道上再没有任何由配件发出的流量，iPhone 接着在 20:47:09 结束整场
+    /// （后台保持已关闭 / CarPlay 接收已停止）。车机端的 0x70000000 心跳是车机自己发的，
+    /// 保不住 CarPlay 会话。这里每 2 秒在加密控制通道上发一条 OPTIONS，
+    /// 让 iPhone 侧的控制会话始终有配件流量，不会因为「配件静默」而回收会话。
+    private func startSignalingKeepAlive(connection: NWConnection, id: UUID, state: SessionState) {
+        state.keepAlive?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        timer.setEventHandler { [weak self, weak connection, weak state] in
+            guard let self, let state, let connection, self.connections[id] != nil else { return }
+            state.keepAliveCSeq += 1
+            let text = "OPTIONS * RTSP/1.0\r\nCSeq: \(state.keepAliveCSeq)\r\n\r\n"
+            do {
+                let wire = try state.cipher?.encrypt(Data(text.utf8)) ?? Data(text.utf8)
+                connection.send(content: wire, completion: .contentProcessed { _ in })
+            } catch {
+                self.log(CWL("信令保活写入失败：{1}", [String(describing: error)]))
+            }
+        }
+        state.keepAlive = timer
+        timer.resume()
+        log(CWL("CarPlay 信令保活已开启（加密控制通道，每 2 秒 OPTIONS）"))
+    }
+
     private final class SessionState {
         var parser = RTSPParser()
         var authenticated = false
@@ -461,6 +489,9 @@ final class NativeReceiver {
         var verify: PairVerify?
         var cipher: ControlCipher?
         var media: CarPlayMediaSession?
+        /// CarPlay 信令保活：每条控制连接一个，加密建立后每 2 秒发一条 OPTIONS。
+        var keepAlive: DispatchSourceTimer?
+        var keepAliveCSeq = 9000
         var peerAddress = ""
         init(credentials: AirPlayCredentials?) {
             if let credentials {
@@ -484,6 +515,13 @@ final class NativeReceiver {
                         let plaintext = try state.cipher?.receive(input) ?? input
                         guard let request = try state.parser.append(plaintext, maximumRequests: 1).first else { break }
                         self.log(CWL("{1} {2} [{3} 字节]", [String(describing: request.method), String(describing: request.target.prefix(100)), String(describing: request.body.count)]))
+                        if request.method.hasPrefix("RTSP/") || request.method.hasPrefix("HTTP/") {
+                            // iPhone 对我们信令保活/命令的应答（状态行），不是请求，不能回 501。
+                            if let status = Int(request.target), status >= 400 {
+                                self.log(CWL("信令保活被拒：状态 {1}", [String(describing: status)]))
+                            }
+                            input = Data(); continue
+                        }
                         let response = try self.respond(request, state: state, configuration: configuration, identity: identity)
                         let encoded = response.encoded(for: request)
                         let wire = try state.cipher?.encrypt(encoded) ?? encoded
@@ -496,6 +534,7 @@ final class NativeReceiver {
                             state.cipher = ControlCipher(readKey: keys.read, writeKey: keys.write)
                             input = state.parser.takeBufferedData()
                             self.log(CWL("Pair-Verify 已通过，已启用加密控制"))
+                            self.startSignalingKeepAlive(connection: connection, id: id, state: state)
                         }
                     }
                 }
