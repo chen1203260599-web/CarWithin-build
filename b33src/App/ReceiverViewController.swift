@@ -1944,7 +1944,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    private func stop(keepVehicleNavigation: Bool = false) {
+    private func stop(keepVehicleNavigation: Bool = false, line: Int = #line) {
+        // build 100：把调用行打出来。真机 21:52:14 / 21:52:19 连着两次「后台保持已关闭 +
+        // CarPlay 接收已停止」，日志里没有任何前置原因，只能靠调用行定位到底是谁停的。
+        log(CWL("停止投屏（调用行 {1}{2}）", [String(describing: line), keepVehicleNavigation ? CWL("，保留仪表链路") : ""]))
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = instrumentAutoStartEndpoint()?.key
         if !keepVehicleNavigation {

@@ -38,7 +38,7 @@ jobs:
           APP=build/Build/Products/Release-iphoneos/TDSCarKit.app
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 牛牛助手" "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.0.8" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 99" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 100" "$APP/Info.plist"
           mkdir -p dist/Payload
           cp -R "$APP" dist/Payload/
           rm -rf dist/Payload/TDSCarKit.app/_CodeSignature
@@ -46,11 +46,11 @@ jobs:
           strip -x -S dist/Payload/TDSCarKit.app/TDSCarKit
           codesign --force --sign - --entitlements b33src/Tools/TDSWiFi.entitlements \
             --identifier com.chen1203260599.CarWithinPanda dist/Payload/TDSCarKit.app
-          (cd dist && zip -qry ../niuniu-v99.ipa Payload)
-          ls -lh niuniu-v99.ipa
+          (cd dist && zip -qry ../niuniu-v100.ipa Payload)
+          ls -lh niuniu-v100.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: niuniu-v99.ipa
-          path: niuniu-v99.ipa
+          name: niuniu-v100.ipa
+          path: niuniu-v100.ipa
           if-no-files-found: error

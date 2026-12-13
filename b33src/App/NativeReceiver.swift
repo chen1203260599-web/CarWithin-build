@@ -703,6 +703,11 @@ final class NativeReceiver {
             if try state.media?.teardown(request.body) == true {
                 state.media = nil
                 log("CarPlay TEARDOWN: all media stopped; control connection may remain open")
+                // build 100：整场媒体会话被 iPhone 拆掉后必须自己接回来。
+                // 真机 21:52:01（开音乐软件）就是这样：110 和整场一起被 TEARDOWN，
+                // 之后没有任何新 SETUP，我们还在按 60 次/秒送最后几帧的缓存，画面就“卡死”。
+                // 这里 1.2 秒后重建一次 CarPlay 媒体会话，恢复不了再由上层自动重开。
+                notifyMediaSessionEnded()
             }
             return RTSPResponse()
         default:
@@ -710,5 +715,19 @@ final class NativeReceiver {
             return RTSPResponse(status: 501, reason: "Not Implemented")
         }
     }
+    private var mediaEndedGeneration = 0
+    /// 整场媒体会话被拆（不是单条流）时的恢复入口。
+    private func notifyMediaSessionEnded() {
+        mediaEndedGeneration += 1
+        let generation = mediaEndedGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self, self.mediaEndedGeneration == generation else { return }
+            // 期间 iPhone 没重建任何媒体会话，说明它不会自己来了：主动重启一轮 CarPlay。
+            guard self.sessions.values.allSatisfy({ $0.media == nil }) else { return }
+            self.log(CWL("iPhone 拆掉了整场媒体会话且未重建，自动重开 CarPlay"))
+            self.onFailure?()
+        }
+    }
+
     private func log(_ message: String) { DispatchQueue.main.async { [weak self] in self?.onLog?(message) } }
 }
