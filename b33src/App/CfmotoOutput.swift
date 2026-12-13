@@ -184,8 +184,13 @@ final class CfmotoOutput {
                 // 吉利 EC 的启动次序很重要：真机对比发现，车机探测一旦和 CarPlay 的 iAP2/SETUP 抢在同一秒，
                 // iPhone 会停在「会话已建立但不下发 /info 与视频流 SETUP」，界面就一直等画面。
                 // v85 之前是靠 4 秒 mDNS 超时碰巧让开了这段窗口；现在改成显式等首帧（最多 3 秒）。
-                if profile.pxcVariant == .standard, !waitForFirstCarPlayFrame(upTo: 3.0) {
-                    onLog("\(profile.label)3 秒内还没有 CarPlay 首帧，先启动车机链路（不阻塞）")
+                // build 95：3 秒太短。build 94 的真机日志里 CarPlay 20:39:55 刚 SETUP 完，
+                // 20:39:56 车机就整轮握手进来（0x10470 20724 字节命令 + 三端口回连 + 每 1/60 秒拉帧），
+                // 把同一条串行队列占满，iPhone 的第二条 SETUP（视频流 110）和 RECORD 再也没进来，
+                // 只剩 408；20:40:03 车机按 6 秒节律回收，画面全黑后整个会话被结束。
+                // 车机 6 秒回收等得起：先让 CarPlay 走完握手并真的出帧，再开车机链路。
+                if profile.pxcVariant == .standard, !waitForFirstCarPlayFrame(upTo: 15.0) {
+                    onLog("\(profile.label)15 秒内还没有 CarPlay 首帧，先启动车机链路（不阻塞）")
                 }
                 while active {
                     var attemptAddress = localAddress

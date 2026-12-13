@@ -126,9 +126,24 @@ final class BackgroundKeepAlive {
 
     private func play(reason: String?) -> Bool {
         if carPlayHoldsRoute {
+            // build 95：路由被 CarPlay 占着时，绝不能什么都不做就返回。
+            // build 94 就是这么干的，结果 AVAudioSession 从头到尾没被激活过一次，
+            // CarPlay 在 SETUP 之后就不肯再发音频流 SETUP / RECORD（真机日志：20:39:55 之后
+            // 只剩 408，没有 RECORD、没有一帧视频），画面全黑、车机 6 秒后回收。
+            // 正确做法：会话照旧建好激活（CarPlay 要看到它有音频会话），只是不去调 play() 抢播放。
             player?.stop(); player = nil
+            do {
+                let session = AVAudioSession.sharedInstance()
+                if session.category != .playback && session.category != .playAndRecord {
+                    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                }
+                try session.setActive(true)
+            } catch {
+                if reason == nil { onLog?(CWL("后台保持开启失败（CarPlay 占路由）：{1}", [String(describing: error.localizedDescription)])) }
+                return false
+            }
             if reason == nil || restarts <= 3 {
-                onLog?(CWL("CarPlay 已占用音频路由，后台保持交给 CarPlay，不再抢播放"))
+                onLog?(CWL("CarPlay 已占用音频路由：会话保持激活，静音播放交给 CarPlay"))
             }
             return true
         }
