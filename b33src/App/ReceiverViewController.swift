@@ -275,6 +275,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let logView = UITextView()
     private let videoSurface = H264Surface()
     private let inlineVideoContainer = UIView()
+    /// 待机时的牛牛开车插画；出画面后收起，改成 CarPlay 画面。
+    private let heroArt = UIImageView(image: UIImage(named: "niuniu_drive"))
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
@@ -538,6 +540,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroIcon.contentMode = .scaleAspectFit
         heroIcon.widthAnchor.constraint(equalToConstant: 48).isActive = true
         heroIcon.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        heroArt.contentMode = .scaleAspectFit
+        heroArt.isAccessibilityElement = false
+        heroArt.translatesAutoresizingMaskIntoConstraints = false
+        heroArt.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        heroArt.heightAnchor.constraint(equalTo: heroArt.widthAnchor, multiplier: 234.0 / 400.0).isActive = true
         let titleStack = UIStackView(arrangedSubviews: [heroIcon, heading])
         titleStack.axis = .horizontal; titleStack.alignment = .center; titleStack.spacing = 14
         let statusIcon = UIImageView(image: UIImage(systemName: "circle.fill"))
@@ -556,7 +563,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startupHint.numberOfLines = 0
         startupHint.adjustsFontForContentSizeCategory = true
         startupHint.isHidden = true
-        let heroStack = UIStackView(arrangedSubviews: [titleStack, explanation, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary])
+        let heroStack = UIStackView(arrangedSubviews: [heroArt, titleStack, explanation, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary])
         heroStack.axis = .vertical; heroStack.spacing = 14
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
@@ -787,7 +794,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.videoActions.isHidden = false; self.controlBar.isHidden = false
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.log(CWL("视频已送入本机显示层"))
-                    if UIDevice.current.userInterfaceIdiom == .pad { self.showFullscreen() }
+                    // 出画面就把待机插画收起来，界面切到 CarPlay 画面（全屏）。
+                    self.heroArt.isHidden = true
+                    self.showFullscreen()
                     self.updatePictureInPicturePolicy()
                 }
                 self.pictureInPicture.sourceMayBeReady()
@@ -1989,7 +1998,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.stop(); keepAlive.stop(); skippedLocalVideo = false
         hideFullscreen(); videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
-        videoSurface.reset(); inlineVideoContainer.isHidden = true
+        videoSurface.reset(); inlineVideoContainer.isHidden = true; heroArt.isHidden = false
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         receiverBrowser.stop()
         modeControl.isEnabled = true
