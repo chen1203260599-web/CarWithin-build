@@ -754,6 +754,21 @@ final class PxcConnection: @unchecked Sendable {
             // 伴音/车机录音回环：只做回执，避免车机等 ACK 判链路失活。
             log(String(format: "\(dashboard) 车机回环包 0x%08x（%d 字节）→ 回 +1 空", request.command, request.payload.count))
             try reply(socket, request, payload: Data())
+        case Command.syncTime:
+            // 车机用 0x10600 发 ["exit"] 让我们退出镜像页（倒车、切主页都会发）。
+            // 它紧接着就关 10920；我们继续按 60 次/秒推帧，对端已关的 socket 会被内核回
+            // RST(54)，车机侧当成链路异常，倒车结束后要整轮重新握手 —— 表现就是“倒车就断开”。
+            let text = String(data: request.payload, encoding: .utf8) ?? ""
+            if text.contains("exit") {
+                condition.lock()
+                carLeftScreenUntil = ProcessInfo.processInfo.systemUptime + 8
+                videoNeedsKeyframe = true
+                condition.unlock()
+                log("\(dashboard) ★ 车机要求退出镜像页 0x00010600 \(text.prefix(40))，静默 8 秒等它切换")
+            } else if !text.isEmpty {
+                log("\(dashboard) 车机状态同步 0x00010600 \(text.prefix(40))")
+            }
+            try reply(socket, request, payload: Data())
         default:
             log(String(format: "\(dashboard) 控制通道未命名命令 0x%08x（%d 字节）hex=%@",
                        request.command, request.payload.count,
@@ -986,21 +1001,6 @@ final class PxcConnection: @unchecked Sendable {
             let payload = try TailingProtocol.json(["state": 0])
             try socket.write(TailingProtocol.auxiliary(Command.configExtend + 1, token: request.token, payload: payload))
             log("\(dashboard) 扩展采集配置 \(request.payload.count) 字节 → 回 97")
-        case Command.syncTime:
-            let text = String(data: request.payload, encoding: .utf8) ?? ""
-            if text.contains("exit") {
-                // 车机要求退出镜像页（倒车 / 回主页）：它紧接着会关 10920。
-                // 我们如果继续按 60 次/秒推帧，对端已关的 socket 会被内核回 RST(54)，
-                // 车机侧就当成链路异常，倒车结束后要重新整轮握手，看起来就是“倒车就断开”。
-                condition.lock()
-                carLeftScreenUntil = ProcessInfo.processInfo.systemUptime + 8
-                videoNeedsKeyframe = true
-                condition.unlock()
-                log("\(dashboard) ★ 车机要求退出镜像页 0x00010600 \(text.prefix(40))，静默 8 秒等它切换")
-            } else if !text.isEmpty {
-                log("\(dashboard) 车机时间/状态同步 0x00010600 \(text.prefix(40))")
-            }
-            try reply(socket, request, payload: Data())
         case Command.dataStart:
             if variant == .voge250RR {
                 try vogeVideoLock.withLock {
