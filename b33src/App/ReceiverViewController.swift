@@ -863,10 +863,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if let self, self.outputMode == .airPlay, self.running, !self.airPlayReady { self.updateAirPlayStatus(message) }
         }
         pictureInPicture.onLog = { [weak self] in self?.log($0) }
+        // build 98：画中画起不来不再停掉整场投屏。
+        // 真机 21:22:22 就是「开相机 / 开音乐」切到后台 → 画中画没自动起来 → 这里一声不响 stop()，
+        // 车机侧看到的是画面突然定住。静音保活在 build 97 已恢复，App 本来就不会被挂起，
+        // 所以画中画只是手机本机预览的加分项，不能拿它当停投屏的条件。
         pictureInPicture.onFailure = { [weak self] in
             guard let self, self.running else { return }
             if UIApplication.shared.applicationState == .background {
-                if !self.keepAlive.isRunning { self.stop() }
+                self.log(CWL("画中画未自动开启，后台继续投屏（不影响车机画面）"))
             } else {
                 self.statusLabel.text = CWL("画中画未开启，可点「画中画」重试")
             }
@@ -874,7 +878,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.onStopped = { [weak self] in
             guard let self, self.running else { return }
             if UIApplication.shared.applicationState == .background {
-                if !self.keepAlive.isRunning { self.stop() }
+                self.log(CWL("画中画已关闭，后台继续投屏（不影响车机画面）"))
             } else {
                 self.resumeLocalVideo()
             }
