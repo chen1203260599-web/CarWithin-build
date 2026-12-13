@@ -1736,7 +1736,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     @objc private func toggleReceiver() {
-        if running || waitingForNetwork { stop(); return }
+        if running { stop(); return }
+        // build 101：正在等网络时再次收到“开始”请求，必须忽略，不能当成“停止”。
+        // 真机 22:02~22:03 就是这么来回抖的：等地址的 6 秒里自动启动又来敲一次，
+        // 这里一 stop，刚起的监听和 iAP2 全被拆，然后重来 —— 表现就是“要试很多次才连上”。
+        if waitingForNetwork {
+            log(CWL("已在等待网络地址，忽略重复的开始请求"))
+            return
+        }
         if !restartingAutomatically { networkRestartCount = 0 }
         clearStartupHint()
         updateCheckTask?.cancel()

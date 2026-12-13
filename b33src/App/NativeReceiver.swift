@@ -291,6 +291,7 @@ final class NativeReceiver {
                 switch state {
                 case .ready:
                     guard let actualPort = candidate.port?.rawValue else { self.fail(CWL("监听器未获得端口")); return }
+                    self.bindAttempts = 0
                     self.log(CWL("原生 RTSP 监听器已在端口 {1} 就绪", [String(describing: actualPort)]))
                     let advertiseDiscovery = self.airPlayIdentity != nil
                     let advertisingKey = self.airPlayIdentity?.publicKeyHex
@@ -308,9 +309,23 @@ final class NativeReceiver {
                     }
                 case .failed(let error):
                     if port != nil, case .posix(.EADDRINUSE) = error {
-                        self.log(CWL("端口 {1} 已被占用，正在申请可用端口", [String(describing: port!)]))
+                        // build 101：不能立刻退回随机端口。iAP2 的无线配置里写死的是 7000，
+                        // 一旦退到随机端口，iPhone 还去连 7000，那边没人听 —— 表现就是
+                        // “点了开始、日志也有画面计划，但 CarPlay 一直不握手，得反复试”。
+                        // 上一轮的 listener 往往只是还没释放，等它一下再来抢同一个端口。
                         candidate.cancel(); self.listener = nil
-                        self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
+                        bindAttempts += 1
+                        if bindAttempts <= 6 {
+                            self.log(CWL("端口 {1} 仍被占用，{2} 毫秒后重试（第 {3} 次）",
+                                         [String(describing: port!), String(describing: 250 * bindAttempts), String(describing: bindAttempts)]))
+                            self.queue.asyncAfter(deadline: .now() + .milliseconds(250 * bindAttempts)) { [weak self] in
+                                guard let self, self.generation == generation else { return }
+                                self.listen(configuration: configuration, identity: identity, port: port, onReady: onReady)
+                            }
+                        } else {
+                            self.log(CWL("端口 {1} 多次被占用，改用可用端口（iPhone 需按实际端口连接）", [String(describing: port!)]))
+                            self.listen(configuration: configuration, identity: identity, port: nil, onReady: onReady)
+                        }
                     } else { self.fail(CWL("监听器失败：{1}", [String(describing: error.localizedDescription)])) }
                 default: break
                 }
@@ -715,6 +730,7 @@ final class NativeReceiver {
             return RTSPResponse(status: 501, reason: "Not Implemented")
         }
     }
+    private var bindAttempts = 0
     private var mediaEndedGeneration = 0
     /// 整场媒体会话被拆（不是单条流）时的恢复入口。
     private func notifyMediaSessionEnded() {
