@@ -667,9 +667,14 @@ final class NativeReceiver {
             guard state.cipher == nil, let verify = state.verify else { throw ProtocolError.malformed(CWL("pair-verify 不可用")) }
             return RTSPResponse(body: try verify.handle(request.body), contentType: "application/pairing+tlv8")
         case ("GET", "/info"), ("POST", "/info"):
-            // 音频输出关闭时也要在 /info 里声明音频能力：否则 iPhone 认为接收端无媒体能力，
-            // 不会下发 102/110 的 stream SETUP，画面也就起不来。
-            var infoConfig = configuration; infoConfig.audioEnabled = true
+            // build 102：/info 里的音频能力改回跟随“声音输出”设置，不再无条件声明。
+            // 真机 22:02:32 的铁证：在音乐里点播放 → 声音路由跳到 GEELY_BT → iPhone 立刻
+            // `视频通道已关闭` + TEARDOWN 110 + 整场媒体会话 TEARDOWN，CarPlay 直接退出。
+            // 原因是我们声明了 CarAudio 音频能力，虚拟配件和车机 A2DP 抢同一条路由；
+            // 音乐一出声，系统把路由判给蓝牙，CarPlay 这条虚拟配件就被拆掉。
+            // 选择“由 iPhone 输出”时干脆不声明音频：音乐走车机蓝牙，CarPlay 只管画面。
+            var infoConfig = configuration
+            log(CWL("媒体能力声明：音频{1}", [String(describing: infoConfig.audioEnabled ? CWL("已声明（本机出声）") : CWL("未声明（声音留在 iPhone/车机蓝牙）"))]))
             let info = CarPlayInfo.build(infoConfig)
             return RTSPResponse(body: try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0),
                                 contentType: "application/x-apple-binary-plist")
