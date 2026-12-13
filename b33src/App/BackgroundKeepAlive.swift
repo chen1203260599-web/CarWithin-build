@@ -76,13 +76,17 @@ final class BackgroundKeepAlive {
                 self?.revive(reason: CWL("系统媒体服务重置"))
             },
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-                guard let self, self.isRunning, self.player?.isPlaying != true else { return }
+                guard let self, self.isRunning else { return }
+                if self.carPlayHoldsRoute { self.player?.stop(); self.player = nil; return }
+                guard self.player?.isPlaying != true else { return }
                 self.revive(reason: CWL("音频路由变化"))
             }
         ]
         // Catches every other way the player can be stopped (session deactivated, category change).
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
-            guard let self, self.isRunning, self.player?.isPlaying != true else { return }
+            guard let self, self.isRunning else { return }
+            if self.carPlayHoldsRoute { self.player?.stop(); self.player = nil; return }
+            guard self.player?.isPlaying != true else { return }
             self.revive(reason: CWL("检测到静音播放已停止"))
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -113,7 +117,21 @@ final class BackgroundKeepAlive {
         }
     }
 
+    /// CarPlay 接管音频路由时，静音保活既抢不到播放权，又会把 CarPlay 的会话打断：
+    /// 真机日志里就是「系统拒绝播放（路由 CarAudio）」连刷，随后整场投屏被重启。
+    /// 这种情况本身已经说明 App 有音频会话在跑，保活目的达到了，直接跳过。
+    private var carPlayHoldsRoute: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType.rawValue == "CarAudio" }
+    }
+
     private func play(reason: String?) -> Bool {
+        if carPlayHoldsRoute {
+            player?.stop(); player = nil
+            if reason == nil || restarts <= 3 {
+                onLog?(CWL("CarPlay 已占用音频路由，后台保持交给 CarPlay，不再抢播放"))
+            }
+            return true
+        }
         do {
             let session = AVAudioSession.sharedInstance()
             if reason == nil {
