@@ -77,7 +77,6 @@ final class BackgroundKeepAlive {
             },
             center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 guard let self, self.isRunning else { return }
-                if self.carPlayHoldsRoute { self.player?.stop(); self.player = nil; return }
                 guard self.player?.isPlaying != true else { return }
                 self.revive(reason: CWL("音频路由变化"))
             }
@@ -85,7 +84,6 @@ final class BackgroundKeepAlive {
         // Catches every other way the player can be stopped (session deactivated, category change).
         let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             guard let self, self.isRunning else { return }
-            if self.carPlayHoldsRoute { self.player?.stop(); self.player = nil; return }
             guard self.player?.isPlaying != true else { return }
             self.revive(reason: CWL("检测到静音播放已停止"))
         }
@@ -117,36 +115,22 @@ final class BackgroundKeepAlive {
         }
     }
 
-    /// CarPlay 接管音频路由时，静音保活既抢不到播放权，又会把 CarPlay 的会话打断：
-    /// 真机日志里就是「系统拒绝播放（路由 CarAudio）」连刷，随后整场投屏被重启。
-    /// 这种情况本身已经说明 App 有音频会话在跑，保活目的达到了，直接跳过。
+    /// build 97：静音播放是这台 iPhone 唯一的后台凭证。
+    ///
+    /// build 94/96 在「路由被 CarPlay 占成 CarAudio」时把播放器停掉，等于自己交出了后台音频，
+    /// 于是切后台后 iOS 直接把 App 挂起，车机画面就卡在最后一帧（真机日志 21:00:19
+    /// 「iOS 未自动开启画中画」之后画面不再更新）。这里恢复为：永远尝试播放，
+    /// 失败只是退避 3 秒后重试，绝不主动停止、也绝不把失败当成保活结束。
+    private var retryAt: TimeInterval = 0
+    private var failures = 0
+
     private var carPlayHoldsRoute: Bool {
         AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType.rawValue == "CarAudio" }
     }
 
     private func play(reason: String?) -> Bool {
-        if carPlayHoldsRoute {
-            // build 95：路由被 CarPlay 占着时，绝不能什么都不做就返回。
-            // build 94 就是这么干的，结果 AVAudioSession 从头到尾没被激活过一次，
-            // CarPlay 在 SETUP 之后就不肯再发音频流 SETUP / RECORD（真机日志：20:39:55 之后
-            // 只剩 408，没有 RECORD、没有一帧视频），画面全黑、车机 6 秒后回收。
-            // 正确做法：会话照旧建好激活（CarPlay 要看到它有音频会话），只是不去调 play() 抢播放。
-            player?.stop(); player = nil
-            do {
-                let session = AVAudioSession.sharedInstance()
-                if session.category != .playback && session.category != .playAndRecord {
-                    try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-                }
-                try session.setActive(true)
-            } catch {
-                if reason == nil { onLog?(CWL("后台保持开启失败（CarPlay 占路由）：{1}", [String(describing: error.localizedDescription)])) }
-                return false
-            }
-            if reason == nil || restarts <= 3 {
-                onLog?(CWL("CarPlay 已占用音频路由：会话保持激活，静音播放交给 CarPlay"))
-            }
-            return true
-        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now < retryAt { return player?.isPlaying == true }
         do {
             let session = AVAudioSession.sharedInstance()
             if reason == nil {
@@ -155,8 +139,6 @@ final class BackgroundKeepAlive {
             if session.category != .playback && session.category != .playAndRecord {
                 try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             } else if session.category == .playback && !session.categoryOptions.contains(.mixWithOthers) {
-                // CarPlay playback may have selected this category without mixing. Silent
-                // keep-alive must not request exclusive audio focus from the source iPhone.
                 try session.setCategory(.playback, mode: session.mode,
                                         options: session.categoryOptions.union(.mixWithOthers))
             }
@@ -166,15 +148,22 @@ final class BackgroundKeepAlive {
             player.volume = 0
             self.player = player
             guard player.play() else {
-                self.player = nil
-                if reason == nil {
-                    onLog?(CWL("后台保持开启失败：系统拒绝播放（类别 {1}，模式 {2}，选项 {3}，路由 {4}）", [String(describing: session.category.rawValue), String(describing: session.mode.rawValue), String(describing: session.categoryOptions.rawValue), String(describing: session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))]))
+                failures += 1
+                retryAt = now + 3
+                if failures == 1 || failures % 20 == 0 {
+                    onLog?(CWL("后台保持播放被系统占用（类别 {1}，路由 {2}），第 {3} 次，3 秒后重试；投屏不受影响", [String(describing: session.category.rawValue), String(describing: session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")), String(describing: failures)]))
                 }
+                // 播放器留着，下一次直接再 play()
                 return false
             }
+            if failures > 0 { onLog?(CWL("后台保持已恢复播放（之前失败 {1} 次）", [String(describing: failures)])); failures = 0 }
             return true
         } catch {
-            if reason == nil { onLog?(CWL("后台保持开启失败：{1}", [String(describing: error.localizedDescription)])) }
+            failures += 1
+            retryAt = now + 3
+            if failures == 1 || failures % 20 == 0 {
+                onLog?(CWL("后台保持开启失败：{1}（第 {2} 次，3 秒后重试）", [String(describing: error.localizedDescription), String(describing: failures)]))
+            }
             return false
         }
     }
