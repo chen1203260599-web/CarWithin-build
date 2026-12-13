@@ -66,10 +66,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         default: return CWL("车机蓝牙")
         }
     }
-    /// 真正决定 /info 里是否声明音频能力：只有“Wi-Fi 伴音”才声明，
-    /// 车机蓝牙和 iPhone 输出都不声明，把声音留给系统路由（A2DP），不跟车机抢。
+    /// /info 里必须声明音频能力，否则 iOS 16 不会把 CarPlay 主屏会话拉起来（真机 07:35 日志：
+    /// 音频未声明 → 只来了 entity=2 的 modesChanged，永远没有 SETUP streams，画面永远黑）。
+    /// 声音路由仍由“声音输出”设置决定，不靠这个字段。
     private var audioEnabledForSession: Bool {
-        outputMode.usesInstrumentWiFi ? (pxcSoundRoute == "wifi") : (soundOutput != .phone)
+        outputMode.usesInstrumentWiFi ? true : (soundOutput != .phone)
     }
     private var receivesAudioFromAnotherDevice: Bool { modeControl.selectedSegmentIndex == 0 }
     private var soundOutput: SoundOutput {
@@ -1659,7 +1660,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     }
                     return
                 }
-                if self.ssidField.text != network.ssid {
+                // 只在还没填过预设时自动带出当前网络；已经有预设就绝不覆盖，
+                // 否则一切换 Wi-Fi 就会把预设名称换掉、顺带清空已保存的密码。
+                if (self.ssidField.text ?? "").isEmpty, self.ssidField.text != network.ssid {
                     self.ssidField.text = network.ssid; self.networkNameChanged(); self.loadWiFiPassword()
                 }
                 self.refreshNetworkSummary()

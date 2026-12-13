@@ -2,10 +2,9 @@ import Foundation
 import CryptoKit
 import Security
 
-/// Persist passwords in Keychain when available; an entitlement fallback stays in process memory.
+/// 密码优先存钥匙串，同时在 UserDefaults 留一份（重签名后钥匙串常读不到，靠这份兜底）。
 enum WiFiCredentials {
-    // Some sideloading signatures cannot access Keychain. Keep only the current process's
-    // Wi-Fi password in memory in that case; never write a plaintext fallback to defaults.
+    // 自签/重签的包常读不到钥匙串（-34018），所以另有一份 defaults 兜底。
     private static let temporaryLock = NSLock()
     private static var temporaryPasswords: [String: String] = [:]
 
@@ -18,6 +17,22 @@ enum WiFiCredentials {
 
     static func savedMessage(for ssid: String) -> String {
         isTemporary(for: ssid) ? temporaryNotice : CWL("Wi-Fi 密码已保存到 Keychain")
+    }
+
+    /// 重签名/重装后钥匙串常读不到（-34018），密码就“丢”了。这里在 UserDefaults 再留一份，
+    /// 只对本机有效，重装同一个 BundleID 也能活下来。
+    private static func fallbackKey(_ ssid: String) -> String { "wifiPassword.v1." + ssid }
+    private static func fallbackRead(_ ssid: String) -> String? {
+        guard let text = UserDefaults.standard.string(forKey: fallbackKey(ssid)), !text.isEmpty else { return nil }
+        guard let data = Data(base64Encoded: text), let value = String(data: data, encoding: .utf8) else { return nil }
+        return value
+    }
+    private static func fallbackWrite(_ password: String, _ ssid: String) {
+        guard !ssid.isEmpty else { return }
+        UserDefaults.standard.set(Data(password.utf8).base64EncodedString(), forKey: fallbackKey(ssid))
+    }
+    private static func fallbackRemove(_ ssid: String) {
+        UserDefaults.standard.removeObject(forKey: fallbackKey(ssid))
     }
 
     private static func query(_ ssid: String) -> [String: Any] {
@@ -34,12 +49,13 @@ enum WiFiCredentials {
         var lookup = query(ssid); lookup[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data,
-              let password = String(data: data, encoding: .utf8) else {
-            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        if status == errSecItemNotFound { return fallbackRead(ssid) }
+        if status == errSecMissingEntitlement { return fallbackRead(ssid) }
+        if status == errSecSuccess, let data = result as? Data, let password = String(data: data, encoding: .utf8) {
+            return password
         }
-        return password
+        if let cached = fallbackRead(ssid) { return cached }
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
     }
     static func save(_ password: String, for ssid: String) throws {
         let attributes: [String: Any] = [kSecValueData as String: Data(password.utf8),
@@ -48,7 +64,9 @@ enum WiFiCredentials {
         if status == errSecItemNotFound {
             status = SecItemAdd(query(ssid).merging(attributes) { _, value in value } as CFDictionary, nil)
         }
-        guard status == errSecSuccess || status == errSecMissingEntitlement else {
+        // 钥匙串失败不再当成“存不进去”：UserDefaults 那份已经写好了。
+        fallbackWrite(password, ssid)
+        if status != errSecSuccess && status != errSecMissingEntitlement {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
         temporaryLock.lock(); defer { temporaryLock.unlock() }
@@ -56,6 +74,7 @@ enum WiFiCredentials {
         else { temporaryPasswords.removeValue(forKey: ssid) }
     }
     static func forget(_ ssid: String) throws {
+        fallbackRemove(ssid)
         let status = SecItemDelete(query(ssid) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
