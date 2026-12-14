@@ -290,7 +290,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let inlineVideoContainer = UIView()
     /// 待机时的牛牛开车卡通图（与 App 图标同一角色）；出画面后收起，改成 CarPlay 画面。
     private let heroArt = UIImageView(image: UIImage(named: "niuniu_drive"))
-    private let artScrim = CAGradientLayer()
+    private weak var recheckButton: UIButton?
+    private var stageTicker: Timer?
+    private var stageStartedAt: Date?
+    private let wifiSettingsButton = UIButton(type: .system)
     private let bigTitle = UILabel()
     private let videoStage = UIView()
     private let stageLabel = UILabel()
@@ -479,13 +482,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var lines: [String] = []
     private var launchedTransportTest = false
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let height: CGFloat = 78
-        artScrim.frame = CGRect(x: 0, y: max(0, videoStage.bounds.height - height),
-                                width: videoStage.bounds.width, height: height)
-    }
-
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
@@ -576,7 +572,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         bigTitle.textColor = .label
         bigTitle.adjustsFontForContentSizeCategory = true
 
-        statusLabel.font = .systemFont(ofSize: 20, weight: .bold)
+        statusLabel.font = .systemFont(ofSize: 18, weight: .semibold)
         statusLabel.textColor = .label
         statusLabel.numberOfLines = 0
         let statusHeader = UIStackView(arrangedSubviews: [heroIcon, statusLabel])
@@ -595,23 +591,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroArt.translatesAutoresizingMaskIntoConstraints = false
         videoStage.addSubview(heroArt)
         stageLabel.text = CWL("等待连接")
-        stageLabel.font = .systemFont(ofSize: 15, weight: .medium)
-        stageLabel.textColor = UIColor.white.withAlphaComponent(0.6)
-        stageLabel.translatesAutoresizingMaskIntoConstraints = false
-        videoStage.addSubview(stageLabel)
-        artScrim.colors = [UIColor.clear.cgColor,
-                           UIColor.black.withAlphaComponent(0.55).cgColor]
-        artScrim.locations = [0, 1]
-        videoStage.layer.insertSublayer(artScrim, above: heroArt.layer)
-        videoStage.bringSubviewToFront(stageLabel)
-        stageLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        stageLabel.font = .preferredFont(forTextStyle: .footnote)
+        stageLabel.textColor = .secondaryLabel
+        stageLabel.textAlignment = .center
+        stageLabel.numberOfLines = 0
+        stageLabel.adjustsFontForContentSizeCategory = true
         NSLayoutConstraint.activate([
             heroArt.leadingAnchor.constraint(equalTo: videoStage.leadingAnchor),
             heroArt.trailingAnchor.constraint(equalTo: videoStage.trailingAnchor),
             heroArt.topAnchor.constraint(equalTo: videoStage.topAnchor),
-            heroArt.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor),
-            stageLabel.centerXAnchor.constraint(equalTo: videoStage.centerXAnchor),
-            stageLabel.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor, constant: -16)
+            heroArt.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor)
         ])
 
         heading.isHidden = true
@@ -624,7 +613,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startupHint.adjustsFontForContentSizeCategory = true
         startupHint.isHidden = true
 
-        let heroStack = UIStackView(arrangedSubviews: [statusHeader, videoStage, startupHint, explanation, connectionHelp, receiverPicker])
+        let heroStack = UIStackView(arrangedSubviews: [statusHeader, videoStage, stageLabel, startupHint, explanation, connectionHelp, receiverPicker])
         heroStack.axis = .vertical; heroStack.spacing = 14
         heroStack.isLayoutMarginsRelativeArrangement = true
         heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)
@@ -649,11 +638,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         wifiMatchLabel.textColor = .systemGreen
         wifiMatchLabel.numberOfLines = 0
         let recheck = UIButton(type: .system)
-        recheck.configuration = .plain()
-        recheck.configuration?.title = CWL("重新核对")
-        recheck.configuration?.contentInsets = .zero
-        recheck.contentHorizontalAlignment = .leading
+        recheck.configuration = .tinted()
+        recheck.configuration?.title = CWL("重新读取当前 Wi-Fi")
+        recheck.configuration?.image = UIImage(systemName: "arrow.clockwise")
+        recheck.configuration?.imagePadding = 6
+        recheck.configuration?.cornerStyle = .capsule
+        recheck.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
         recheck.addTarget(self, action: #selector(detectNetwork), for: .touchUpInside)
+        recheckButton = recheck
         networkSummary.font = .preferredFont(forTextStyle: .footnote)
         networkSummary.textColor = .secondaryLabel
         networkSummary.numberOfLines = 0
@@ -662,7 +654,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         wifiCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)
         wifiCard.backgroundColor = .secondarySystemGroupedBackground
         wifiCard.layer.cornerRadius = 24; wifiCard.layer.cornerCurve = .continuous
-        [wifiHeader, wifiRow, wifiMatchLabel, recheck, networkSummary].forEach { wifiCard.addArrangedSubview($0) }
+        wifiSettingsButton.configuration = .plain()
+        wifiSettingsButton.configuration?.title = CWL("打开系统设置")
+        wifiSettingsButton.configuration?.image = UIImage(systemName: "gearshape")
+        wifiSettingsButton.configuration?.imagePadding = 5
+        wifiSettingsButton.configuration?.contentInsets = .zero
+        wifiSettingsButton.contentHorizontalAlignment = .leading
+        wifiSettingsButton.addTarget(self, action: #selector(openSystemSettings), for: .touchUpInside)
+        wifiSettingsButton.isHidden = true
+        [wifiHeader, wifiRow, wifiMatchLabel, recheck, wifiSettingsButton, networkSummary].forEach { wifiCard.addArrangedSubview($0) }
 
         let stack = UIStackView(arrangedSubviews: [bigTitle, heroStack, wifiCard])
         configureSettingsControls()
@@ -678,7 +678,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.image = UIImage(systemName: "play.fill")
         startButton.configuration?.imagePadding = 8
         startButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
-        heroStack.insertArrangedSubview(startButton, at: 2)
+        heroStack.insertArrangedSubview(startButton, at: 3)
         startButton.configuration?.cornerStyle = .capsule
         refreshStartButtonTint()
 
@@ -918,6 +918,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.log(CWL("视频已送入本机显示层"))
                     // 出画面就把待机插画收起来，界面切到 CarPlay 画面（全屏）。
+                    self.stopStageTicker()
                     self.heroArt.isHidden = true; self.stageLabel.isHidden = true
                     self.showFullscreen()
                     self.updatePictureInPicturePolicy()
@@ -1734,7 +1735,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         wifiSSIDValue.text = preset.isEmpty ? CWL("未设置") : preset
         guard let live = detectedSSID, !live.isEmpty else {
             wifiMatchLabel.textColor = .secondaryLabel
-            wifiMatchLabel.text = preset.isEmpty ? CWL("还没有设置 Wi-Fi 预设") : CWL("点“重新核对”读取手机当前 Wi-Fi")
+            wifiMatchLabel.text = preset.isEmpty ? CWL("还没有设置 Wi-Fi 预设") : CWL("点下面的按钮读取手机当前 Wi-Fi")
             return
         }
         if live == preset {
@@ -1746,7 +1747,57 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
 
-    @objc private func detectNetwork() { refreshCurrentNetwork(requestPermission: true) }
+    @objc private func detectNetwork() {
+        startNetworkRefresh()
+        refreshCurrentNetwork(requestPermission: true)
+        // 兜底：极少数情况下系统不回回调，2.5 秒后也要把按钮恢复可点。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, self.recheckButton?.isEnabled == false else { return }
+            self.finishNetworkRefresh(failed: (self.detectedSSID ?? "").isEmpty)
+        }
+    }
+
+    @objc private func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+
+    private func setStageHint(_ text: String) {
+        stageLabel.text = text
+    }
+
+    /// 连上但还没画面时，把“等待连接”换成带秒数的进度，避免看起来像卡死。
+    private func startStageTicker() {
+        stageTicker?.invalidate()
+        stageStartedAt = Date()
+        stageLabel.text = CWL("正在连接…")
+        stageTicker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, self.running, !self.displayedVideo else { return }
+            let seconds = Int(Date().timeIntervalSince(self.stageStartedAt ?? Date()))
+            self.stageLabel.text = CWL("正在连接… {1} 秒", [String(seconds)])
+        }
+    }
+
+    private func stopStageTicker() {
+        stageTicker?.invalidate(); stageTicker = nil
+    }
+
+    private func startNetworkRefresh() {
+        recheckButton?.configuration?.showsActivityIndicator = true
+        recheckButton?.isEnabled = false
+    }
+
+    private func finishNetworkRefresh(failed: Bool) {
+        recheckButton?.configuration?.showsActivityIndicator = false
+        recheckButton?.isEnabled = true
+        if failed, (detectedSSID ?? "").isEmpty {
+            wifiMatchLabel.textColor = .systemOrange
+            wifiMatchLabel.text = CWL("没读到当前 Wi-Fi 名称。请确认已连上车机热点；若一直读不到，到系统设置里允许「车机互联」使用定位，再点上面的按钮。")
+            wifiSettingsButton.isHidden = false
+        } else {
+            wifiSettingsButton.isHidden = true
+        }
+    }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard awaitingNetworkPermission, manager.authorizationStatus != .notDetermined else { return }
         awaitingNetworkPermission = false
@@ -1765,6 +1816,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 passwordStatus.text = CWL("可以手动填写 Wi-Fi 名称，也可允许定位后自动读取。")
                 reloadVisibleSettings()
             }
+            finishNetworkRefresh(failed: requestPermission)
             return
         }
         fetchingNetwork = true
@@ -1780,6 +1832,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         self.passwordStatus.text = CWL("无法读取 Wi-Fi 名称，请手动填写。")
                         self.reloadVisibleSettings()
                     }
+                    self.finishNetworkRefresh(failed: requestPermission)
                     return
                 }
                 // 只在还没填过预设时自动带出当前网络；已经有预设就绝不覆盖，
@@ -1790,6 +1843,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.ssidField.text = network.ssid; self.networkNameChanged(); self.loadWiFiPassword()
                 }
                 self.refreshNetworkSummary()
+                self.finishNetworkRefresh(failed: false)
                 if requestPermission { self.reloadVisibleSettings() }
             }
         }
@@ -2038,6 +2092,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, self.running else { return }
             var live = config; live.port = port
             self.statusLabel.text = CWL("正在等待 iPhone 连接")
+            self.startStageTicker()
             if self.bluetoothSetupSwitch.isOn { self.bluetooth.start(configuration: live) }
         }
         prepareExternalOutput(configuration: config)
@@ -2060,6 +2115,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         statusLabel.text = waitingForVehicle
             ? "正在连接车辆。请在系统设置加入仪表 Wi-Fi。"
             : CWL("正在等待 Wi-Fi 分配 IP 地址…")
+        setStageHint(waitingForVehicle ? CWL("请先加入仪表 Wi-Fi") : CWL("正在等待 Wi-Fi 地址…"))
         networkStartupTask?.cancel()
         networkStartupTask = Task { [weak self] in
             var candidate: String?
@@ -2081,6 +2137,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self else { return }
             self.stop()
             self.statusLabel.text = CWL("未获得 Wi-Fi 地址。请连接正确的 Wi-Fi 后重试。")
+            self.stageLabel.isHidden = false
+            self.heroArt.isHidden = false
+            self.setStageHint(CWL("未连上车机 Wi-Fi"))
         }
     }
 
@@ -2149,7 +2208,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.stop(); keepAlive.stop(); skippedLocalVideo = false
         hideFullscreen(); videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
+        stopStageTicker()
         videoSurface.reset(); inlineVideoContainer.isHidden = true; heroArt.isHidden = false; stageLabel.isHidden = false
+        stageLabel.text = CWL("等待连接")
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         receiverBrowser.stop()
         modeControl.isEnabled = true
