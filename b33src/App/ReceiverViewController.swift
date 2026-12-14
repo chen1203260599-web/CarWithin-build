@@ -590,6 +590,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stageLabel.textAlignment = .center
         stageLabel.numberOfLines = 0
         stageLabel.adjustsFontForContentSizeCategory = true
+        stageLabel.isHidden = true
         NSLayoutConstraint.activate([
             heroArt.leadingAnchor.constraint(equalTo: videoStage.leadingAnchor),
             heroArt.trailingAnchor.constraint(equalTo: videoStage.trailingAnchor),
@@ -1721,7 +1722,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     /// 启动按钮：待机蓝、运行中红（PDP 那种“停止连接”）。
     private func refreshStartButtonTint() {
-        startButton.configuration?.baseBackgroundColor = running ? .systemRed : .systemBlue
+        startButton.configuration?.baseBackgroundColor = (running || waitingForNetwork) ? .systemRed : .systemBlue
         startButton.configuration?.baseForegroundColor = .white
     }
 
@@ -1758,24 +1759,22 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         UIApplication.shared.open(url)
     }
 
-    private func setStageHint(_ text: String) {
-        stageLabel.text = text
-    }
-
     /// 连上但还没画面时，把“等待连接”换成带秒数的进度，避免看起来像卡死。
     private func startStageTicker() {
         stageTicker?.invalidate()
         stageStartedAt = Date()
-        stageLabel.text = CWL("正在连接…")
+        stageLabel.isHidden = false
+        stageLabel.text = CWL("已等待 0 秒")
         stageTicker = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self, self.running, !self.displayedVideo else { return }
             let seconds = Int(Date().timeIntervalSince(self.stageStartedAt ?? Date()))
-            self.stageLabel.text = CWL("正在连接… {1} 秒", [String(seconds)])
+            self.stageLabel.text = CWL("已等待 {1} 秒", [String(seconds)])
         }
     }
 
     private func stopStageTicker() {
         stageTicker?.invalidate(); stageTicker = nil
+        stageLabel.isHidden = true
     }
 
     private func startNetworkRefresh() {
@@ -2111,7 +2110,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         statusLabel.text = waitingForVehicle
             ? "正在连接车辆。请在系统设置加入仪表 Wi-Fi。"
             : CWL("正在等待 Wi-Fi 分配 IP 地址…")
-        setStageHint(waitingForVehicle ? CWL("请先加入仪表 Wi-Fi") : CWL("正在等待 Wi-Fi 地址…"))
+        stageLabel.isHidden = true
         networkStartupTask?.cancel()
         networkStartupTask = Task { [weak self] in
             var candidate: String?
@@ -2133,9 +2132,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self else { return }
             self.stop()
             self.statusLabel.text = CWL("未获得 Wi-Fi 地址。请连接正确的 Wi-Fi 后重试。")
-            self.stageLabel.isHidden = false
             self.heroArt.isHidden = false
-            self.setStageHint(CWL("未连上车机 Wi-Fi"))
+            self.stageLabel.isHidden = true
         }
     }
 
@@ -2205,8 +2203,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         hideFullscreen(); videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
         stopStageTicker()
-        videoSurface.reset(); inlineVideoContainer.isHidden = true; heroArt.isHidden = false; stageLabel.isHidden = false
-        stageLabel.text = CWL("等待连接")
+        videoSurface.reset(); inlineVideoContainer.isHidden = true; heroArt.isHidden = false; stageLabel.isHidden = true
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         receiverBrowser.stop()
         modeControl.isEnabled = true
