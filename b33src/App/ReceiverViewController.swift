@@ -290,7 +290,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let inlineVideoContainer = UIView()
     /// 待机时的牛牛开车卡通图（与 App 图标同一角色）；出画面后收起，改成 CarPlay 画面。
     private let heroArt = UIImageView(image: UIImage(named: "niuniu_drive"))
-    private let heroCard = UIStackView()
+    private let bigTitle = UILabel()
+    private let videoStage = UIView()
+    private let stageLabel = UILabel()
+    private let wifiCard = UIStackView()
+    private let wifiSSIDValue = UILabel()
+    private let wifiMatchLabel = UILabel()
+    private var detectedSSID: String?
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
@@ -446,7 +452,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     override var prefersHomeIndicatorAutoHidden: Bool { fullscreenContainer != nil }
     private var displayedVideo = false
     private var identity: AccessoryIdentity?
-    private var running = false
+    private var running = false {
+        didSet { if oldValue != running { refreshStartButtonTint() } }
+    }
     private var checkingForUpdates = false
     private var updateCheckTask: Task<Void, Never>?
     private var updateTimer: Timer?
@@ -516,8 +524,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         title = CWL("车机互联")
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = .systemGroupedBackground
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "gearshape.fill"), style: .plain, target: self, action: #selector(toggleSettings))
-        navigationItem.rightBarButtonItem?.accessibilityLabel = CWL("设置")
+        // 设置入口统一放在页面最下面，顶部不再放齿轮。
         locationManager.delegate = self
         heading.font = .systemFont(ofSize: 32, weight: .bold)
         heading.numberOfLines = 0
@@ -552,48 +559,97 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let heroIcon = UIImageView(image: UIImage(systemName: "car.side.fill"))
         heroIcon.tintColor = .systemBlue
         heroIcon.contentMode = .scaleAspectFit
-        heroIcon.widthAnchor.constraint(equalToConstant: 48).isActive = true
-        heroIcon.heightAnchor.constraint(equalToConstant: 48).isActive = true
+        heroIcon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        heroIcon.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        bigTitle.text = CWL("牛牛助手")
+        bigTitle.font = .systemFont(ofSize: 34, weight: .heavy)
+        bigTitle.textColor = .label
+        bigTitle.adjustsFontForContentSizeCategory = true
+
+        statusLabel.font = .systemFont(ofSize: 20, weight: .bold)
+        statusLabel.textColor = .label
+        statusLabel.numberOfLines = 0
+        let statusHeader = UIStackView(arrangedSubviews: [heroIcon, statusLabel])
+        statusHeader.axis = .horizontal; statusHeader.alignment = .center; statusHeader.spacing = 10
+
+        // 深色画面区：待机时是牛牛开车图 + “等待连接”，出画面后换成 CarPlay 画面。
+        videoStage.backgroundColor = UIColor(red: 0.07, green: 0.25, blue: 0.22, alpha: 1)
+        videoStage.layer.cornerRadius = 18
+        videoStage.layer.cornerCurve = .continuous
+        videoStage.clipsToBounds = true
+        videoStage.translatesAutoresizingMaskIntoConstraints = false
+        videoHeight = videoStage.heightAnchor.constraint(equalTo: videoStage.widthAnchor, multiplier: 9.0 / 16.0)
+        videoHeight.isActive = true
         heroArt.contentMode = .scaleAspectFill
-        heroArt.clipsToBounds = true
-        heroArt.layer.cornerRadius = 18
-        heroArt.layer.cornerCurve = .continuous
         heroArt.isAccessibilityElement = false
         heroArt.translatesAutoresizingMaskIntoConstraints = false
-        heroArt.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        heroArt.heightAnchor.constraint(equalTo: heroArt.widthAnchor, multiplier: 9.0 / 16.0).isActive = true
-        heroCard.addArrangedSubview(heroArt)
-        heroCard.axis = .vertical
-        heroCard.isLayoutMarginsRelativeArrangement = true
-        heroCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
-        heroCard.backgroundColor = .secondarySystemGroupedBackground
-        heroCard.layer.cornerRadius = 24
-        heroCard.layer.cornerCurve = .continuous
-        let titleStack = UIStackView(arrangedSubviews: [heroIcon, heading])
-        titleStack.axis = .horizontal; titleStack.alignment = .center; titleStack.spacing = 14
-        let statusIcon = UIImageView(image: UIImage(systemName: "circle.fill"))
-        statusIcon.tintColor = .systemBlue
-        statusIcon.contentMode = .scaleAspectFit
-        statusIcon.widthAnchor.constraint(equalToConstant: 9).isActive = true
-        statusIcon.heightAnchor.constraint(equalToConstant: 9).isActive = true
-        let statusRow = UIStackView(arrangedSubviews: [statusIcon, statusLabel])
-        statusRow.axis = .horizontal; statusRow.alignment = .center; statusRow.spacing = 8
-        statusRow.isLayoutMarginsRelativeArrangement = true
-        statusRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
-        statusRow.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.1)
-        statusRow.layer.cornerRadius = 12; statusRow.layer.cornerCurve = .continuous
+        videoStage.addSubview(heroArt)
+        stageLabel.text = CWL("等待连接")
+        stageLabel.font = .systemFont(ofSize: 15, weight: .medium)
+        stageLabel.textColor = UIColor.white.withAlphaComponent(0.6)
+        stageLabel.translatesAutoresizingMaskIntoConstraints = false
+        videoStage.addSubview(stageLabel)
+        NSLayoutConstraint.activate([
+            heroArt.leadingAnchor.constraint(equalTo: videoStage.leadingAnchor, constant: 16),
+            heroArt.trailingAnchor.constraint(equalTo: videoStage.trailingAnchor, constant: -16),
+            heroArt.topAnchor.constraint(equalTo: videoStage.topAnchor, constant: 10),
+            heroArt.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor, constant: -44),
+            stageLabel.centerXAnchor.constraint(equalTo: videoStage.centerXAnchor),
+            stageLabel.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor, constant: -14)
+        ])
+
+        heading.isHidden = true
+        explanation.font = .preferredFont(forTextStyle: .footnote)
+        explanation.textColor = .secondaryLabel
+        explanation.numberOfLines = 0
         startupHint.font = .preferredFont(forTextStyle: .footnote)
         startupHint.textColor = .secondaryLabel
         startupHint.numberOfLines = 0
         startupHint.adjustsFontForContentSizeCategory = true
         startupHint.isHidden = true
-        let heroStack = UIStackView(arrangedSubviews: [titleStack, explanation, statusRow, startupHint, connectionHelp, receiverPicker, networkSummary])
+
+        let heroStack = UIStackView(arrangedSubviews: [statusHeader, videoStage, startupHint, explanation, connectionHelp, receiverPicker])
         heroStack.axis = .vertical; heroStack.spacing = 14
         heroStack.isLayoutMarginsRelativeArrangement = true
-        heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 22, leading: 20, bottom: 22, trailing: 20)
+        heroStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)
         heroStack.backgroundColor = .secondarySystemGroupedBackground
         heroStack.layer.cornerRadius = 24; heroStack.layer.cornerCurve = .continuous
-        let stack = UIStackView(arrangedSubviews: [heroStack, heroCard])
+
+        let wifiIcon = UIImageView(image: UIImage(systemName: "wifi"))
+        wifiIcon.tintColor = .systemBlue; wifiIcon.contentMode = .scaleAspectFit
+        wifiIcon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        let wifiTitle = UILabel(); wifiTitle.text = CWL("Wi-Fi 连接")
+        wifiTitle.font = .systemFont(ofSize: 20, weight: .bold)
+        let wifiHeader = UIStackView(arrangedSubviews: [wifiIcon, wifiTitle])
+        wifiHeader.axis = .horizontal; wifiHeader.alignment = .center; wifiHeader.spacing = 10
+        let wifiKey = UILabel(); wifiKey.text = CWL("手机当前 Wi-Fi")
+        wifiKey.font = .preferredFont(forTextStyle: .subheadline)
+        wifiSSIDValue.font = .preferredFont(forTextStyle: .subheadline)
+        wifiSSIDValue.textColor = .secondaryLabel
+        wifiSSIDValue.textAlignment = .right
+        let wifiRow = UIStackView(arrangedSubviews: [wifiKey, wifiSSIDValue])
+        wifiRow.axis = .horizontal; wifiRow.alignment = .center
+        wifiMatchLabel.font = .preferredFont(forTextStyle: .subheadline)
+        wifiMatchLabel.textColor = .systemGreen
+        wifiMatchLabel.numberOfLines = 0
+        let recheck = UIButton(type: .system)
+        recheck.configuration = .plain()
+        recheck.configuration?.title = CWL("重新核对")
+        recheck.configuration?.contentInsets = .zero
+        recheck.contentHorizontalAlignment = .leading
+        recheck.addTarget(self, action: #selector(detectNetwork), for: .touchUpInside)
+        networkSummary.font = .preferredFont(forTextStyle: .footnote)
+        networkSummary.textColor = .secondaryLabel
+        networkSummary.numberOfLines = 0
+        wifiCard.axis = .vertical; wifiCard.spacing = 10
+        wifiCard.isLayoutMarginsRelativeArrangement = true
+        wifiCard.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 18, leading: 16, bottom: 18, trailing: 16)
+        wifiCard.backgroundColor = .secondarySystemGroupedBackground
+        wifiCard.layer.cornerRadius = 24; wifiCard.layer.cornerCurve = .continuous
+        [wifiHeader, wifiRow, wifiMatchLabel, recheck, networkSummary].forEach { wifiCard.addArrangedSubview($0) }
+
+        let stack = UIStackView(arrangedSubviews: [bigTitle, heroStack, wifiCard])
         configureSettingsControls()
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in self.applyAppearance() }
@@ -607,7 +663,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         startButton.configuration?.image = UIImage(systemName: "play.fill")
         startButton.configuration?.imagePadding = 8
         startButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 24, bottom: 18, trailing: 24)
-        heroStack.addArrangedSubview(startButton)
+        heroStack.insertArrangedSubview(startButton, at: 2)
+        startButton.configuration?.cornerStyle = .capsule
+        refreshStartButtonTint()
 
         let browserIcon = UIImageView(image: UIImage(systemName: "globe"))
         browserIcon.tintColor = .systemGreen; browserIcon.contentMode = .scaleAspectFit
@@ -751,11 +809,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         inlineVideoContainer.layer.cornerCurve = .continuous
         videoSurface.translatesAutoresizingMaskIntoConstraints = false
         restoreInlineVideoSurface()
-        videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
-                                                                    multiplier: displayAspectHeight)
-        videoHeight.priority = .defaultLow
-        videoHeight.isActive = true
-        stack.addArrangedSubview(inlineVideoContainer)
+        videoStage.addSubview(inlineVideoContainer)
+        inlineVideoContainer.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            inlineVideoContainer.leadingAnchor.constraint(equalTo: videoStage.leadingAnchor),
+            inlineVideoContainer.trailingAnchor.constraint(equalTo: videoStage.trailingAnchor),
+            inlineVideoContainer.topAnchor.constraint(equalTo: videoStage.topAnchor),
+            inlineVideoContainer.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor)
+        ])
         videoActions.addArrangedSubview(fullscreenButton)
         videoActions.addArrangedSubview(pictureInPictureButton)
         videoActions.axis = .horizontal; videoActions.distribution = .fillEqually; videoActions.spacing = 10
@@ -775,6 +836,29 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         controlBar.axis = .horizontal; controlBar.distribution = .fillEqually; controlBar.spacing = 8
         controlBar.isHidden = true
         stack.addArrangedSubview(controlBar)
+        // 设置入口：整页最下面一行
+        let settingsIcon = UIImageView(image: UIImage(systemName: "gearshape.fill"))
+        settingsIcon.tintColor = .systemBlue
+        settingsIcon.contentMode = .scaleAspectFit
+        settingsIcon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        let settingsLabel = UILabel(); settingsLabel.text = CWL("设置")
+        settingsLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        let settingsRow = UIStackView(arrangedSubviews: [settingsIcon, settingsLabel])
+        settingsRow.axis = .horizontal; settingsRow.alignment = .center; settingsRow.spacing = 12
+        settingsRow.isUserInteractionEnabled = false
+        settingsRow.translatesAutoresizingMaskIntoConstraints = false
+        let settingsCard = UIButton(type: .system)
+        settingsCard.addSubview(settingsRow)
+        NSLayoutConstraint.activate([
+            settingsRow.leadingAnchor.constraint(equalTo: settingsCard.leadingAnchor, constant: 18),
+            settingsRow.centerYAnchor.constraint(equalTo: settingsCard.centerYAnchor),
+            settingsRow.trailingAnchor.constraint(lessThanOrEqualTo: settingsCard.trailingAnchor, constant: -18),
+            settingsCard.heightAnchor.constraint(equalToConstant: 58)
+        ])
+        settingsCard.backgroundColor = .secondarySystemGroupedBackground
+        settingsCard.layer.cornerRadius = 24; settingsCard.layer.cornerCurve = .continuous
+        settingsCard.addTarget(self, action: #selector(toggleSettings), for: .touchUpInside)
+        stack.addArrangedSubview(settingsCard)
         logView.isEditable = false; logView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         logView.backgroundColor = .secondarySystemBackground; logView.layer.cornerRadius = 12
         logView.heightAnchor.constraint(equalToConstant: 220).isActive = true
@@ -819,7 +903,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.pictureInPictureButton.isHidden = self.pausesLocalPreviewWhenInactive
                     self.log(CWL("视频已送入本机显示层"))
                     // 出画面就把待机插画收起来，界面切到 CarPlay 画面（全屏）。
-                    self.heroCard.isHidden = true
+                    self.heroArt.isHidden = true; self.stageLabel.isHidden = true
                     self.showFullscreen()
                     self.updatePictureInPicturePolicy()
                 }
@@ -1167,14 +1251,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             antBMS.aspectRatio = outputMode == .ninebotSeven ? 1024 / 600 : outputMode == .ninebot43 ? 480 / 272 : 848 / 480
         }
-        guard videoHeight != nil else { return }
         let plan = running ? (liveDisplay ?? planDisplay(for: targetScreen)) : planDisplay(for: targetScreen)
         let width = plan.width, height = plan.height
-        videoHeight.isActive = false
-        videoHeight = inlineVideoContainer.heightAnchor.constraint(equalTo: inlineVideoContainer.widthAnchor,
-                                                           multiplier: CGFloat(height) / CGFloat(width))
-        videoHeight.priority = .defaultLow
-        videoHeight.isActive = true
+        videoHeight?.isActive = false
+        videoHeight = videoStage.heightAnchor.constraint(equalTo: videoStage.widthAnchor,
+                                                        multiplier: CGFloat(height) / CGFloat(width))
+        videoHeight?.isActive = true
     }
     @objc private func keepAliveChanged() {
         UserDefaults.standard.set(keepAliveSwitch.isOn, forKey: "backgroundKeepAlive")
@@ -1623,7 +1705,32 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             networkSummary.text = CWL("让两台设备连接同一个 Wi-Fi。")
         }
+        refreshWiFiCard()
     }
+    /// 启动按钮：待机蓝、运行中红（PDP 那种“停止连接”）。
+    private func refreshStartButtonTint() {
+        startButton.configuration?.baseBackgroundColor = running ? .systemRed : .systemBlue
+        startButton.configuration?.baseForegroundColor = .white
+    }
+
+    /// Wi-Fi 卡片：预设名称 + 和手机当前网络是否一致。
+    private func refreshWiFiCard() {
+        let preset = ssidField.text ?? ""
+        wifiSSIDValue.text = preset.isEmpty ? CWL("未设置") : preset
+        guard let live = detectedSSID, !live.isEmpty else {
+            wifiMatchLabel.textColor = .secondaryLabel
+            wifiMatchLabel.text = preset.isEmpty ? CWL("还没有设置 Wi-Fi 预设") : CWL("点“重新核对”读取手机当前 Wi-Fi")
+            return
+        }
+        if live == preset {
+            wifiMatchLabel.textColor = .systemGreen
+            wifiMatchLabel.text = CWL("名称与手机当前 Wi-Fi 一致")
+        } else {
+            wifiMatchLabel.textColor = .systemOrange
+            wifiMatchLabel.text = CWL("手机当前连的是 {1}，与预设不一致", [String(describing: live)])
+        }
+    }
+
     @objc private func detectNetwork() { refreshCurrentNetwork(requestPermission: true) }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         guard awaitingNetworkPermission, manager.authorizationStatus != .notDetermined else { return }
@@ -1662,6 +1769,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 // 只在还没填过预设时自动带出当前网络；已经有预设就绝不覆盖，
                 // 否则一切换 Wi-Fi 就会把预设名称换掉、顺带清空已保存的密码。
+                self.detectedSSID = network.ssid
+                self.refreshWiFiCard()
                 if (self.ssidField.text ?? "").isEmpty, self.ssidField.text != network.ssid {
                     self.ssidField.text = network.ssid; self.networkNameChanged(); self.loadWiFiPassword()
                 }
@@ -2025,7 +2134,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.stop(); keepAlive.stop(); skippedLocalVideo = false
         hideFullscreen(); videoActions.isHidden = true; controlBar.isHidden = true
         displayedVideo = false; didRequestImmediatePiP = false
-        videoSurface.reset(); inlineVideoContainer.isHidden = true; heroCard.isHidden = false
+        videoSurface.reset(); inlineVideoContainer.isHidden = true; heroArt.isHidden = false; stageLabel.isHidden = false
         receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
         receiverBrowser.stop()
         modeControl.isEnabled = true
