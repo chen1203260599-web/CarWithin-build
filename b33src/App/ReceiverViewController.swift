@@ -294,7 +294,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var stageTicker: Timer?
     private var stageStartedAt: Date?
     private let wifiSettingsButton = UIButton(type: .system)
-    private let bigTitle = UILabel()
     private let videoStage = UIView()
     private let stageLabel = UILabel()
     private let wifiCard = UIStackView()
@@ -567,11 +566,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heroIcon.widthAnchor.constraint(equalToConstant: 22).isActive = true
         heroIcon.heightAnchor.constraint(equalToConstant: 22).isActive = true
 
-        bigTitle.text = CWL("牛牛助手")
-        bigTitle.font = .systemFont(ofSize: 34, weight: .heavy)
-        bigTitle.textColor = .label
-        bigTitle.adjustsFontForContentSizeCategory = true
-
         statusLabel.font = .systemFont(ofSize: 18, weight: .semibold)
         statusLabel.textColor = .label
         statusLabel.numberOfLines = 0
@@ -664,7 +658,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         wifiSettingsButton.isHidden = true
         [wifiHeader, wifiRow, wifiMatchLabel, recheck, wifiSettingsButton, networkSummary].forEach { wifiCard.addArrangedSubview($0) }
 
-        let stack = UIStackView(arrangedSubviews: [bigTitle, heroStack, wifiCard])
+        let stack = UIStackView(arrangedSubviews: [heroStack, wifiCard])
         configureSettingsControls()
         if #available(iOS 17.0, *) {
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _: UITraitCollection) in self.applyAppearance() }
@@ -1713,12 +1707,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     private func refreshNetworkSummary() {
         let name = ssidField.text ?? ""
-        connectionHelp.isHidden = false
         if needsNetworkDetails, !name.isEmpty {
-            networkSummary.text = CWL("CarPlay Wi-Fi 预设：{1}", [String(describing: name)])
+            // 上面那行已经显示了同一个名称，脚注不再重复。
+            networkSummary.text = "" ; networkSummary.isHidden = true
         } else if needsNetworkDetails {
+            networkSummary.isHidden = false
             networkSummary.text = CWL("请在设置中添加或选择 Wi-Fi 预设。")
         } else {
+            networkSummary.isHidden = false
             networkSummary.text = CWL("让两台设备连接同一个 Wi-Fi。")
         }
         refreshWiFiCard()
@@ -1735,7 +1731,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         wifiSSIDValue.text = preset.isEmpty ? CWL("未设置") : preset
         guard let live = detectedSSID, !live.isEmpty else {
             wifiMatchLabel.textColor = .secondaryLabel
-            wifiMatchLabel.text = preset.isEmpty ? CWL("还没有设置 Wi-Fi 预设") : CWL("点下面的按钮读取手机当前 Wi-Fi")
+            wifiMatchLabel.text = preset.isEmpty ? CWL("还没有设置 Wi-Fi 预设") : CWL("还未核对当前网络")
             return
         }
         if live == preset {
@@ -2315,10 +2311,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         heading.attributedText = headingText
         explanation.text = remote ? CWL("选择一台 iPad，把这台 iPhone 的 CarPlay 投送到它的屏幕。")
             : local ? CWL("无需外接盒子，直接在这台 iPhone 上启动并显示 CarPlay。") : CWL("接收另一台 iPhone 的导航、音乐和触控画面。")
+        // 本机模式：首屏只保留状态与按钮，说明收进设置，避免重复。
+        explanation.isHidden = local
         connectionHelp.text = remote
             ? CWL("让 iPhone 和 iPad 连接同一个 Wi-Fi。")
             : local ? CWL("先在系统设置连接 Wi-Fi，再在「车机互联」选择对应预设。")
             : CWL("先启动此接收屏，再从另一台 iPhone 发起连接。")
+        connectionHelp.isHidden = local
         refreshNetworkSummary()
         refreshVideoOutputSummary()
         startButton.isEnabled = identity != nil
