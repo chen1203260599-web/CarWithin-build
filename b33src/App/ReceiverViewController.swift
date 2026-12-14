@@ -291,6 +291,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 待机时的牛牛开车卡通图（与 App 图标同一角色）；出画面后收起，改成 CarPlay 画面。
     private let heroArt = UIImageView(image: UIImage(named: "niuniu_drive"))
     private weak var recheckButton: UIButton?
+    private var localListeningAt: Date?
+    private var localControlAt: Date?
+    private var localSetupAt: Date?
     private var stageTicker: Timer?
     private var stageStartedAt: Date?
     private let wifiSettingsButton = UIButton(type: .system)
@@ -890,8 +893,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720)
         ])
         receiver.onLog = { [weak self] in self?.log($0) }; bluetooth.onLog = { [weak self] in self?.log($0) }
-        receiver.onControlConnected = { [weak self] in self?.sameDevice.didConnectControl() }
-        receiver.onSetupReceived = { [weak self] in self?.sameDevice.didReceiveSetup() }
+        receiver.onControlConnected = { [weak self] in
+            guard let self else { return }
+            if self.modeControl.selectedSegmentIndex == 1 { self.localControlAt = Date() }
+            self.sameDevice.didConnectControl()
+        }
+        receiver.onSetupReceived = { [weak self] in
+            guard let self else { return }
+            if self.modeControl.selectedSegmentIndex == 1 { self.localSetupAt = Date() }
+            self.sameDevice.didReceiveSetup()
+        }
         receiver.onVideo = { [weak self] data, codec in
             guard let self, self.running else { return }
             if self.outputMode == .airPlay { self.airPlayLastVideoAt = ProcessInfo.processInfo.systemUptime }
@@ -2047,9 +2058,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             sameDevice.stop(); receiver.stop(); controlBrowser.stop()
             let startupID = UUID()
             localStartupID = startupID
+            localListeningAt = nil; localControlAt = nil; localSetupAt = nil
             receiver.onListening = { [weak self] port, airPlayKey in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 var live = config; live.port = port
+                self.localListeningAt = Date()
                 self.controlBrowser.start()
                 self.sameDevice.start(configuration: live, identity: identity, publicKey: airPlayKey ?? "")
                 self.watchFirstFrame(startupID: startupID)
@@ -2142,19 +2155,26 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         networkStartupTask = Task { [weak self] in
             var candidate: String?
             var stableSamples = 0
-            var lostAddress = false
+            var nilSamples = 0
             for _ in 0..<90 {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, let self, self.running, !self.displayedVideo else { return }
                 let address = self.localCarPlayAddress
                 self.refreshNetworkAddresses()
-                if address == nil { lostAddress = true }
+                // iPhone 已经连上 7000 端口就说明地址是对的，此时地址短暂读空只是接口抖动，
+                // 不能再因为一次 nil 把正在握手（甚至刚过 pair-verify）的会话拆掉。
+                if self.localControlAt != nil { continue }
+                if address == nil { nilSamples += 1 } else { nilSamples = 0 }
                 if address != candidate { candidate = address; stableSamples = 0 }
                 stableSamples += 1
-                guard let address, address != initialAddress || lostAddress, stableSamples >= 3,
+                let addressChanged = address != nil && address != initialAddress && stableSamples >= 3
+                // 地址真的丢了要连续 8 次（4 秒）读空才算，避免 Wi-Fi 列表刷新时的瞬时 nil。
+                let addressLost = address == nil && nilSamples >= 8
+                guard addressChanged || addressLost,
                       self.networkRestartCount < 2, UIApplication.shared.applicationState == .active else { continue }
                 self.networkRestartCount += 1
-                self.log(CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
+                self.log(addressLost ? CWL("启动期间 Wi-Fi 地址丢失，使用当前地址重新连接 CarPlay")
+                                     : CWL("启动期间 Wi-Fi 已切换，使用当前地址重新连接 CarPlay"))
                 self.stop(keepVehicleNavigation: true)
                 self.restartingAutomatically = true
                 self.toggleReceiver()
@@ -2461,18 +2481,43 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         restartCarPlay(reason: reason, forPerformance: true)
     }
-    /// 握手走完但 8 秒还不出画面：多半是 iPhone 侧会话卡住（日志里表现为 SETUP 后只来 /info、
-    /// 再也不来 RECORD）。这时整轮重开本机 CarPlay，让 iOS 重新走 0x4300 → SETUP → RECORD。
+    /// 按里程碑判断卡在哪一步，而不是从“开始监听”一刀切 8 秒。
+    /// 真机 17:28 日志里 iPhone 光是连上 7000 就用了 7 秒，旧的 8 秒定时器在 pair-verify
+    /// 刚通过 1 秒后就把会话拆了，所以永远等不到 SETUP。
     private func watchFirstFrame(startupID: UUID) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-            guard let self, self.running, self.localStartupID == startupID, !self.displayedVideo else { return }
-            guard self.autoRestarts < 2 else {
-                self.log(CWL("8 秒仍无画面，自动重开已达上限，等待手动重试"))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.checkFirstFrame(startupID: startupID)
+        }
+    }
+
+    private func checkFirstFrame(startupID: UUID) {
+        guard running, localStartupID == startupID, !displayedVideo else { return }
+        let now = Date()
+        var reason: String?
+        if let setupAt = localSetupAt {
+            // SETUP 已经谈完，接下来只等 iPhone 发 RECORD / 推帧。
+            if now.timeIntervalSince(setupAt) > 15 { reason = CWL("SETUP 后 15 秒仍无画面") }
+        } else if let controlAt = localControlAt {
+            // 控制连接已建立：SameDeviceProbe 会在 12/24 秒各补发一次会话启动，这里留足 32 秒。
+            if now.timeIntervalSince(controlAt) > 32 { reason = CWL("控制连接 32 秒仍无 SETUP") }
+        } else if let listenAt = localListeningAt {
+            // iPhone 连 7000 端口的耗时在真机上可达 7 秒，给到 30 秒。
+            if now.timeIntervalSince(listenAt) > 30 { reason = CWL("30 秒内 iPhone 没有连上 7000 端口") }
+        }
+        if let reason {
+            guard autoRestarts < 2 else {
+                log(reason + "，自动重开已达上限，等待手动重试")
                 return
             }
-            self.autoRestarts += 1
-            self.log(CWL("8 秒仍无画面，重开本机 CarPlay 会话（第 {1} 次）", [String(describing: self.autoRestarts)]))
-            self.restartCarPlay(reason: CWL("8 秒无画面"))
+            autoRestarts += 1
+            log(reason + "，重开本机 CarPlay 会话（第 " + String(autoRestarts) + " 次）")
+            restartCarPlay(reason: reason)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self else { return }
+            self.checkFirstFrame(startupID: startupID)
         }
     }
 
