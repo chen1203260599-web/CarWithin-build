@@ -2900,7 +2900,7 @@
         }
       }
     },
-    "iPhone 连上仪表 Wi-Fi，选择对应预设，先在 CarWithin 启动本机 CarPlay。没有画面时，保持 CarWithin 运行，再到九号出行开启投屏导航。" : {
+    "iPhone 连上仪表 Wi-Fi，选择对应预设，先在「车机互联」启动本机 CarPlay。没有画面时，保持「车机互联」运行，再到九号出行开启投屏导航。" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -2912,12 +2912,12 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iPhone 连上仪表 Wi-Fi，选择对应预设，先在 CarWithin 启动本机 CarPlay。没有画面时，保持 CarWithin 运行，再到九号出行开启投屏导航。"
+            "value" : "iPhone 连上仪表 Wi-Fi，选择对应预设，先在「车机互联」启动本机 CarPlay。没有画面时，保持「车机互联」运行，再到九号出行开启投屏导航。"
           }
         }
       }
     },
-    "iPhone 连上仪表 Wi-Fi，选择对应预设，在 CarWithin 启动 CarPlay。" : {
+    "iPhone 连上仪表 Wi-Fi，选择对应预设，在「车机互联」启动 CarPlay。" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -2929,7 +2929,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "iPhone 连上仪表 Wi-Fi，选择对应预设，在 CarWithin 启动 CarPlay。"
+            "value" : "iPhone 连上仪表 Wi-Fi，选择对应预设，在「车机互联」启动 CarPlay。"
           }
         }
       }
@@ -5944,7 +5944,7 @@
         }
       }
     },
-    "先在系统设置连接 Wi-Fi，再在 CarWithin 选择对应预设。" : {
+    "先在系统设置连接 Wi-Fi，再在「车机互联」选择对应预设。" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -5956,7 +5956,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "先在系统设置连接 Wi-Fi，再在 CarWithin 选择对应预设。"
+            "value" : "先在系统设置连接 Wi-Fi，再在「车机互联」选择对应预设。"
           }
         }
       }

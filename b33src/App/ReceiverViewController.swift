@@ -290,6 +290,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let inlineVideoContainer = UIView()
     /// 待机时的牛牛开车卡通图（与 App 图标同一角色）；出画面后收起，改成 CarPlay 画面。
     private let heroArt = UIImageView(image: UIImage(named: "niuniu_drive"))
+    private let artScrim = CAGradientLayer()
     private let bigTitle = UILabel()
     private let videoStage = UIView()
     private let stageLabel = UILabel()
@@ -478,9 +479,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var lines: [String] = []
     private var launchedTransportTest = false
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let height: CGFloat = 78
+        artScrim.frame = CGRect(x: 0, y: max(0, videoStage.bounds.height - height),
+                                width: videoStage.bounds.width, height: height)
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !running { modeChanged() }
+        if detectedSSID == nil { refreshCurrentNetwork(requestPermission: false) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
@@ -590,13 +599,19 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         stageLabel.textColor = UIColor.white.withAlphaComponent(0.6)
         stageLabel.translatesAutoresizingMaskIntoConstraints = false
         videoStage.addSubview(stageLabel)
+        artScrim.colors = [UIColor.clear.cgColor,
+                           UIColor.black.withAlphaComponent(0.55).cgColor]
+        artScrim.locations = [0, 1]
+        videoStage.layer.insertSublayer(artScrim, above: heroArt.layer)
+        videoStage.bringSubviewToFront(stageLabel)
+        stageLabel.font = .systemFont(ofSize: 14, weight: .semibold)
         NSLayoutConstraint.activate([
-            heroArt.leadingAnchor.constraint(equalTo: videoStage.leadingAnchor, constant: 16),
-            heroArt.trailingAnchor.constraint(equalTo: videoStage.trailingAnchor, constant: -16),
-            heroArt.topAnchor.constraint(equalTo: videoStage.topAnchor, constant: 10),
-            heroArt.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor, constant: -44),
+            heroArt.leadingAnchor.constraint(equalTo: videoStage.leadingAnchor),
+            heroArt.trailingAnchor.constraint(equalTo: videoStage.trailingAnchor),
+            heroArt.topAnchor.constraint(equalTo: videoStage.topAnchor),
+            heroArt.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor),
             stageLabel.centerXAnchor.constraint(equalTo: videoStage.centerXAnchor),
-            stageLabel.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor, constant: -14)
+            stageLabel.bottomAnchor.constraint(equalTo: videoStage.bottomAnchor, constant: -16)
         ])
 
         heading.isHidden = true
@@ -2241,7 +2256,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             : local ? CWL("无需外接盒子，直接在这台 iPhone 上启动并显示 CarPlay。") : CWL("接收另一台 iPhone 的导航、音乐和触控画面。")
         connectionHelp.text = remote
             ? CWL("让 iPhone 和 iPad 连接同一个 Wi-Fi。")
-            : local ? CWL("先在系统设置连接 Wi-Fi，再在 CarWithin 选择对应预设。")
+            : local ? CWL("先在系统设置连接 Wi-Fi，再在「车机互联」选择对应预设。")
             : CWL("先启动此接收屏，再从另一台 iPhone 发起连接。")
         refreshNetworkSummary()
         refreshVideoOutputSummary()
