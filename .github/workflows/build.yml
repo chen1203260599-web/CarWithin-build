@@ -1,4 +1,4 @@
-name: build
+name: build-panda-sound-source
 
 on:
   workflow_dispatch:
@@ -37,8 +37,8 @@ jobs:
           set -e
           APP=build/Build/Products/Release-iphoneos/TDSCarKit.app
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 牛牛助手" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.0.8" "$APP/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 116" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 1.0.23" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion 157" "$APP/Info.plist"
           mkdir -p dist/Payload
           cp -R "$APP" dist/Payload/
           rm -rf dist/Payload/TDSCarKit.app/_CodeSignature
@@ -46,11 +46,12 @@ jobs:
           strip -x -S dist/Payload/TDSCarKit.app/TDSCarKit
           codesign --force --sign - --entitlements b33src/Tools/TDSWiFi.entitlements \
             --identifier com.chen1203260599.CarWithinPanda dist/Payload/TDSCarKit.app
-          (cd dist && zip -qry ../niuniu-v116.ipa Payload)
-          ls -lh niuniu-v116.ipa
+          (cd dist && zip -qry ../niuniu-v157-panda-sound-source.ipa Payload)
+          ls -lh niuniu-v157-panda-sound-source.ipa
+          shasum -a 256 niuniu-v157-panda-sound-source.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: niuniu-v116.ipa
-          path: niuniu-v116.ipa
+          name: niuniu-v157-panda-sound-source.ipa
+          path: niuniu-v157-panda-sound-source.ipa
           if-no-files-found: error

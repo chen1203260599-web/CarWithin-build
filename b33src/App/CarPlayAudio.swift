@@ -78,7 +78,7 @@ final class CarPlayAudio {
     // Audio decoding never blocks the video/RTSP queue. All streams share this queue.
     private static var playingStreams = 0
     #if os(iOS)
-    private static var hasSpeakerOverride = false
+    static var hasSpeakerOverride = false
     #endif
     var onLog: ((String) -> Void)?
     var onBrowserAudio: ((AVAudioPCMBuffer, UInt64) -> Void)?
@@ -118,7 +118,8 @@ final class CarPlayAudio {
                 #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
                 let needsDuplexCategory = microphone != nil || Self.hasSpeakerOverride
-                var options: AVAudioSession.CategoryOptions = needsDuplexCategory ? [.defaultToSpeaker] : []
+                // 熊猫 1.22：由 iPhone 输出时允许在声音设备面板里选车机蓝牙（A2DP）。
+                var options: AVAudioSession.CategoryOptions = needsDuplexCategory ? [.defaultToSpeaker, .allowBluetoothA2DP] : []
                 if BackgroundKeepAlive.holdsAudioSession { options.insert(.mixWithOthers) }
                 let category: AVAudioSession.Category = needsDuplexCategory ? .playAndRecord : .playback
                 if session.category != category || session.mode != .default || session.categoryOptions != options {
@@ -480,5 +481,169 @@ final class NativeOpusEncoder {
         if status == .error { throw error ?? NSError(domain: "TDSOpus", code: 1) }
         guard packet.packetCount > 0, packet.byteLength > 0 else { return nil }
         return Data(bytes: packet.data, count: Int(packet.byteLength))
+    }
+}
+
+// MARK: - 熊猫车机 1.22 声音模块（源码移植）
+//
+// 熊猫 1.22 的「由 iPhone 输出」不是不声明音频，而是：
+// 1. /info 始终声明音频（resourceID 2 + audioFormats/audioLatencies），由 iPhone 把音频流送进来；
+// 2. CarPlayAudio 解码后通过 AVAudioSession 输出到 iPhone 当前声音路由（扬声器 / 蓝牙耳机 / 车机 A2DP）；
+// 3. 声音页只保留「由 iPhone 输出」「当前声音路由」「选择声音设备」，不再有 Wi-Fi 伴音。
+
+enum PandaSoundRoute {
+    #if os(iOS)
+    private static var routeObserver: NSObjectProtocol?
+
+    /// 当前 AVAudioSession 路由，例如「扬声器（Speaker）」。
+    static func summary() -> String {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        guard !outputs.isEmpty else { return "无输出" }
+        return outputs.map { "\($0.portName)（\($0.portType.rawValue)）" }.joined(separator: "、")
+    }
+
+    static var isCarAudioRoute: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
+    }
+
+    /// 监听系统路由变化：用户在 AVRoutePickerView 里选了车机蓝牙 A2DP 后，
+    /// 释放之前为了避开 CarAudio 虚拟路由而设置的 speaker override，声音才会真正切到车机蓝牙。
+    static func installObserver() {
+        guard routeObserver == nil else { return }
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { _ in
+            guard CarPlayAudio.hasSpeakerOverride else { return }
+            let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+            guard !outputs.contains(where: { $0.portType == .carAudio }) else { return }
+            let pickedExternalRoute = outputs.contains {
+                $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP ||
+                $0.portType == .headphones || $0.portType == .airPlay || $0.portType == .usbAudio
+            }
+            guard pickedExternalRoute else { return }
+            try? AVAudioSession.sharedInstance().overrideOutputAudioPort(.none)
+            CarPlayAudio.hasSpeakerOverride = false
+        }
+    }
+
+    /// 为 440Hz 试听或音频输出准备会话。已有 CarPlayAudio 会话时尽量沿用，避免抢路由。
+    static func prepareForTonePlayback() throws {
+        let session = AVAudioSession.sharedInstance()
+        let carAudio = isCarAudioRoute
+        if carAudio {
+            if session.category != .playAndRecord {
+                try session.setCategory(.playAndRecord, mode: .default,
+                                        options: [.defaultToSpeaker, .allowBluetoothA2DP, .mixWithOthers])
+            }
+        } else if session.category != .playback && session.category != .playAndRecord {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        }
+        try session.setActive(true)
+        if carAudio && session.category == .playAndRecord {
+            try? session.overrideOutputAudioPort(.speaker)
+            CarPlayAudio.hasSpeakerOverride = true
+        }
+    }
+    #else
+    static func summary() -> String { "未知" }
+    static var isCarAudioRoute: Bool { false }
+    static func installObserver() {}
+    static func prepareForTonePlayback() throws {}
+    #endif
+}
+
+private func pandaAppendU16(_ value: UInt16, to data: inout Data) {
+    data.append(UInt8(truncatingIfNeeded: value))
+    data.append(UInt8(truncatingIfNeeded: value >> 8))
+}
+private func pandaAppendU32(_ value: UInt32, to data: inout Data) {
+    for shift in [UInt32(0), 8, 16, 24] { data.append(UInt8(truncatingIfNeeded: value >> shift)) }
+}
+
+/// 声音设置底部面板里的 440Hz / 10 秒试听。生成一次 44.1 kHz 单声道 WAV，内存播放。
+final class PandaAudioTone: NSObject, AVAudioPlayerDelegate {
+    static let shared = PandaAudioTone()
+    private var player: AVAudioPlayer?
+    private var completion: (() -> Void)?
+    private(set) var isPlaying = false
+    var onLog: ((String) -> Void)?
+
+    private static let wavData: Data = {
+        let sampleRate: UInt32 = 44_100
+        let seconds = 10
+        let samples = Int(sampleRate) * seconds
+        let dataSize = UInt32(samples * 2)
+        var data = Data(capacity: 44 + Int(dataSize))
+        data.append(contentsOf: Array("RIFF".utf8))
+        pandaAppendU32(36 + dataSize, to: &data)
+        data.append(contentsOf: Array("WAVE".utf8))
+        data.append(contentsOf: Array("fmt ".utf8))
+        pandaAppendU32(16, to: &data)
+        pandaAppendU16(1, to: &data)                  // PCM
+        pandaAppendU16(1, to: &data)                  // mono
+        pandaAppendU32(sampleRate, to: &data)
+        pandaAppendU32(sampleRate * 2, to: &data)
+        pandaAppendU16(2, to: &data)
+        pandaAppendU16(16, to: &data)
+        data.append(contentsOf: Array("data".utf8))
+        pandaAppendU32(dataSize, to: &data)
+        let amplitude = 7000.0
+        let omega = 2.0 * Double.pi * 440.0 / Double(sampleRate)
+        for index in 0..<samples {
+            let value = Int16(max(-32768, min(32767, amplitude * sin(omega * Double(index)))))
+            let bits = UInt16(bitPattern: value)
+            pandaAppendU16(bits, to: &data)
+        }
+        return data
+    }()
+
+    func play(onFinish: @escaping () -> Void) {
+        stop()
+        completion = onFinish
+        onLog?("出声自检：当前输出 \(PandaSoundRoute.summary())")
+        do {
+            try PandaSoundRoute.prepareForTonePlayback()
+        } catch {
+            onLog?("出声自检：音频会话设不上（\(error.localizedDescription)）")
+            let callback = completion; completion = nil; callback?()
+            return
+        }
+        do {
+            let player = try AVAudioPlayer(data: Self.wavData)
+            player.delegate = self
+            player.volume = 1
+            player.prepareToPlay()
+            guard player.play() else {
+                onLog?("出声自检：引擎起不来（AVAudioPlayer.play 返回 false）")
+                let callback = completion; completion = nil; callback?()
+                return
+            }
+            self.player = player
+            isPlaying = true
+            onLog?("出声自检：开始播 440Hz 10 秒，听车机")
+        } catch {
+            onLog?("出声自检：引擎起不来（\(error.localizedDescription)）")
+            let callback = completion; completion = nil; callback?()
+        }
+    }
+
+    func stop() {
+        guard isPlaying else { player = nil; return }
+        player?.stop()
+        player?.delegate = nil
+        player = nil
+        isPlaying = false
+        let callback = completion; completion = nil
+        callback?()
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.player === player else { return }
+            self.player = nil
+            self.isPlaying = false
+            self.onLog?("出声自检：播放结束")
+            let callback = self.completion; self.completion = nil; callback?()
+        }
     }
 }

@@ -28,57 +28,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var passwordLoadedForSSID: String?
     private let channelField = UITextField()
     private let openNetworkSwitch = UISwitch()
-    private enum SoundOutput: Int, CaseIterable {
-        // Retain the persisted values so the existing Wi-Fi preference survives this change.
-        case carWithin = 0, phone = 1, browser = 2
-
-        var title: String { [CWL("在接收设备上播放"), CWL("由 iPhone 输出"), CWL("随画面传输（Wi-Fi）")][rawValue] }
-
-        var explanation: String {
-            switch self {
-            case .carWithin: return CWL("声音由当前接收设备播放，例如 iPad 的扬声器。")
-            case .phone: return CWL("用 iPhone 当前的声音输出。想让车机出声，请先配对并选中车机蓝牙。")
-            case .browser: return CWL("由接收画面的设备播放。画面自动播放后，若网页提示「开启声音」，点一下即可。")
-            }
-        }
-    }
-    private var selectedSoundOutput: SoundOutput = {
-        let defaults = UserDefaults.standard
-        let receivesOnPad = UIDevice.current.userInterfaceIdiom == .pad
-        let legacy: SoundOutput = receivesOnPad && (defaults.object(forKey: "speakerAudio") as? Bool ?? true)
-            ? .carWithin : .phone
-        let saved = (defaults.object(forKey: "soundOutput") as? Int).flatMap(SoundOutput.init(rawValue:)) ?? legacy
-        if saved == .carWithin && !receivesOnPad {
-            defaults.set(SoundOutput.phone.rawValue, forKey: "soundOutput")
-            return .phone
-        }
-        return saved
-    }()
-    /// 仪表 Wi-Fi（PXC）专用声音路由：phone / bluetooth / wifi。默认车机蓝牙（A2DP）。
-    private var pxcSoundRoute: String {
-        get { UserDefaults.standard.string(forKey: "pxcSoundRoute") ?? "bluetooth" }
-        set { UserDefaults.standard.set(newValue, forKey: "pxcSoundRoute") }
-    }
-    private var pxcSoundRouteTitle: String {
-        switch pxcSoundRoute {
-        case "phone": return CWL("iPhone 输出")
-        case "wifi": return CWL("Wi-Fi 伴音")
-        default: return CWL("车机蓝牙")
-        }
-    }
-    /// 只有“Wi-Fi 伴音”才声明音频能力；车机蓝牙 / iPhone 输出都不声明，
-    /// 声音留给系统路由（A2DP），避免和车机抢路由把整场 CarPlay 拆掉。
-    /// 真机日志证明：音频声明与否都不影响视频流 RECORD（07:35 与 07:43 两次都卡在同一步）。
-    private var audioEnabledForSession: Bool {
-        outputMode.usesInstrumentWiFi ? (pxcSoundRoute == "wifi") : (soundOutput != .phone)
-    }
-    private var receivesAudioFromAnotherDevice: Bool { modeControl.selectedSegmentIndex == 0 }
-    private var soundOutput: SoundOutput {
-        if outputMode == .carLife || outputMode == .airPlay || outputMode.usesInstrumentWiFi { return .phone }
-        if selectedSoundOutput == .carWithin && !receivesAudioFromAnotherDevice { return .phone }
-        if selectedSoundOutput == .browser && !videoOutputSwitch.isOn { return .phone }
-        return selectedSoundOutput
-    }
+    /// 熊猫 1.22：声音固定由 iPhone 输出，投屏通道始终声明音频能力，
+    /// 解码后走本机 AVAudioSession（扬声器 / 蓝牙耳机 / 车机 A2DP）。
+    private var audioEnabledForSession: Bool { true }
     private let videoOutputSwitch = UISwitch()
     private let videoOutputPortField = UITextField()
     private let secureVideoOutputPortField = UITextField()
@@ -157,13 +109,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoAE4iFrameRateControl = ChoiceMenu(items: ZeehoFrameRate.allCases.map(\.title))
     private let zeehoAE4iBitrateControl = ChoiceMenu(items: ZeehoBitrate.allCases.map(\.title))
     private let zeehoAE4iEncodeProfileControl = ChoiceMenu(items: ZeehoEncodeProfile.allCases.map(\.title))
-    private let audioRoutePicker: AVRoutePickerView = {
-        let picker = AVRoutePickerView()
-        picker.prioritizesVideoDevices = false
-        picker.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        picker.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        return picker
-    }()
+    private var audioRouteDescription: String { PandaSoundRoute.summary() }
     private var selectedZeehoCanvas: ZeehoCanvas {
         ZeehoCanvas(rawValue: zeehoSEPlusCanvasControl.selectedSegmentIndex) ?? .wide
     }
@@ -171,9 +117,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         guard outputMode == .zeehoSEPlus else { return .transcode }
         let mode = ZeehoVideoMode(rawValue: zeehoSEPlusVideoModeControl.selectedSegmentIndex) ?? .transcode
         return mode.effective(for: selectedZeehoFrameRate)
-    }
-    private var audioRouteDescription: String {
-        AVAudioSession.sharedInstance().currentRoute.outputs.map { "\($0.portName)（\($0.portType.rawValue)）" }.joined(separator: "、")
     }
     private var selectedZeehoFrameRate: ZeehoFrameRate {
         if outputMode == .zeehoAE4i { return selectedZeehoAE4iFrameRate }
@@ -528,6 +471,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        PandaSoundRoute.installObserver()
         title = CWL("车机互联")
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = .systemGroupedBackground
@@ -1505,7 +1449,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let source = outputMode != .browser ? headUnitOutput.selectedTitle
             : followsCarScreen ? (screen.map { CWL("车机屏幕 {1}", [String(describing: $0.title)]) } ?? CWL("尚无车机屏幕，用固定分辨率")) : CWL("固定尺寸")
         log(CWL("画面计划：{1}×{2} @ {3} FPS {4}（{5}{6}）", [String(describing: plan.width), String(describing: plan.height), String(describing: plan.fps), String(describing: plan.codec.displayName), String(describing: source), String(describing: lightLevel > 0 ? CWL("，减轻档 {1}", [String(describing: lightLevel)]) : "")]))
-        config.browserAudio = soundOutput == .browser && config.videoOutputPort != nil && outputMode == .browser
+        config.browserAudio = false
         if outputMode == .airPlay, config.videoOutputPort != nil { config.airPlayStreamID = UUID() }
         if let profile = outputMode.zeehoProfile {
             config.zeehoProfile = profile
@@ -2871,7 +2815,8 @@ extension ReceiverViewController {
         reloadVisibleSettings()
     }
     @objc private func audioSettingChanged() {
-        UserDefaults.standard.set(selectedSoundOutput.rawValue, forKey: "soundOutput")
+        // 兼容旧版本：固定保存为「由 iPhone 输出」。
+        UserDefaults.standard.set(1, forKey: "soundOutput")
     }
     @objc private func receiverNameChanged() {
         guard !running else { return }
@@ -3083,14 +3028,7 @@ extension ReceiverViewController {
                         return self.outputMode.usesInstrumentWiFi ? CWL("仪表固定尺寸") : self.followsCarScreen ? CWL("跟随车机") : self.resolutionControl.selectedTitle.components(separatedBy: "（").first
                     }) { [unowned self] in self.displayPage() },
                     .control(CWL("CarPlay 外观"), icon: ("circle.lefthalf.filled", .systemBlue), appearanceControl),
-                    .page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: { [unowned self] in
-                        if self.outputMode.usesInstrumentWiFi { return self.pxcSoundRouteTitle }
-                        switch self.soundOutput {
-                        case .carWithin: return CWL("接收设备播放")
-                        case .phone: return CWL("iPhone 输出")
-                        case .browser: return CWL("Wi-Fi 伴音")
-                        }
-                    }) { [unowned self] in self.soundPage() },
+                    .page(CWL("声音"), icon: ("speaker.wave.2.fill", .systemOrange), detail: { CWL("由 iPhone 输出") }) { [unowned self] in self.soundPage() },
                     .control(CWL("驾驶位"), icon: ("steeringwheel", .systemTeal), driveControl),
                     .page(CWL("车辆"), icon: ("car.fill", .systemTeal)) { [unowned self] in self.vehiclePage() }
                 ]),
@@ -3240,69 +3178,29 @@ extension ReceiverViewController {
 
     fileprivate func soundPage() -> SettingsPageController {
         page(CWL("声音")) { [unowned self] in
-            if outputMode.usesInstrumentWiFi {
-                return [pxcSoundSection()]
-            }
-            guard outputMode == .browser else {
-                let phone = SoundOutput.phone
-                return [SettingsSection(footer: phone.explanation + " 停止 CarPlay 后普通音乐仍无声时，先在这里或控制中心选中耳机，并检查媒体音量。", [
-                    .info(CWL("声音输出"), CWL("由 iPhone 输出")),
-                    .info("当前声音路由", audioRouteDescription),
-                    .control("选择耳机或扬声器", icon: ("headphones", .systemOrange), audioRoutePicker)
-                ])]
-            }
-            let choices = SoundOutput.allCases.filter { output in
-                switch output {
-                case .carWithin: return receivesAudioFromAnotherDevice
-                case .phone: return true
-                case .browser: return videoOutputSwitch.isOn
+            [SettingsSection(footer: CWL("用 iPhone 当前的声音输出。车机要用蓝牙，就在下面选它。停止 CarPlay 后普通音乐仍无声时，先在这里或控制中心选中耳机，并检查媒体音量。"), [
+                .info(CWL("声音输出"), CWL("由 iPhone 输出")),
+                .info(CWL("当前声音路由"), PandaSoundRoute.summary()),
+                .action(CWL("选择声音设备"), icon: ("hifispeaker.2.fill", .systemBlue), detail: { CWL("在选择器里选") }) { [unowned self] in
+                    self.presentPandaSoundSheet()
                 }
-            }
-            let rows = choices.map { output in
-                let icons = ["speaker.wave.2.fill", "iphone", "wifi"]
-                var row = SettingsRow.action(output.title, icon: (icons[output.rawValue], .systemOrange)) { [unowned self] in
-                    guard !self.running else {
-                        self.alert(CWL("请先停止 CarPlay"), CWL("停止后即可修改声音输出。"))
-                        return
-                    }
-                    self.selectedSoundOutput = output
-                    self.audioSettingChanged()
-                }
-                row.subtitle = { output.explanation }
-                row.checked = { [unowned self] in self.soundOutput == output }
-                return row
-            }
-            let footer = videoOutputSwitch.isOn
-                ? CWL("更改在下次启动 CarPlay 时生效。使用 Wi-Fi 伴音时，通话和 Siri 留在 iPhone。")
-                : CWL("打开局域网接收页后可使用 Wi-Fi 伴音。更改在下次启动 CarPlay 时生效。")
-            return [SettingsSection(footer: footer, rows)]
+            ])]
         }
     }
 
-    /// 仪表 Wi-Fi（PXC / 熊猫系）的声音路由：iPhone / 车机蓝牙 / Wi-Fi 伴音。
-    fileprivate func pxcSoundSection() -> SettingsSection {
-        let options: [(String, String, String, String)] = [
-            ("phone", "由 iPhone 输出", "iphone",
-             CWL("声音留在 iPhone，通话和 Siri 也在 iPhone。投屏通道不声明音频能力。")),
-            ("bluetooth", "车机蓝牙（A2DP）", "dot.radiowaves.left.and.right",
-             CWL("先在系统设置配对车机蓝牙，声音走车机音响；投屏通道不声明音频能力，也不会抢 A2DP。")),
-            ("wifi", "Wi-Fi 伴音（实验）", "wifi",
-             CWL("向车机声明可送伴音通道。需要车机固件支持，未验证，出现断链请切回蓝牙。"))
-        ]
-        var rows: [SettingsRow] = []
-        for (key, title, icon, note) in options {
-            var row = SettingsRow.action(CWL(title), icon: (icon, .systemOrange)) { [unowned self] in
-                guard self.pxcSoundRoute != key else { return }
-                self.pxcSoundRoute = key
-                self.log("声音路由已切换为：\(title)")
-                self.reloadVisibleSettings()
-            }
-            row.subtitle = { note }
-            row.checked = { [unowned self] in self.pxcSoundRoute == key }
-            rows.append(row)
+    /// 熊猫 1.22 风格的声音设备底部面板：系统路由选择器 + 440Hz / 10 秒试听。
+    private func presentPandaSoundSheet() {
+        let panel = PandaAudioRoutePanelController()
+        panel.onLog = { [weak self] message in self?.log(message) }
+        panel.onDismiss = { [weak self] in self?.reloadVisibleSettings() }
+        let navigation = UINavigationController(rootViewController: panel)
+        navigation.modalPresentationStyle = .pageSheet
+        if let sheet = navigation.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.preferredCornerRadius = 20
         }
-        rows.append(.info(CWL("当前声音路由"), audioRouteDescription))
-        return SettingsSection(footer: CWL("仪表投屏时车机自己会抢蓝牙音频：选「车机蓝牙」由车机出声，选「iPhone」则声音不从车机出。更改在下次启动 CarPlay 时生效。"), rows)
+        (settingsNavigation ?? self).present(navigation, animated: true)
     }
 
     fileprivate func vehiclePage() -> SettingsPageController {
@@ -4072,5 +3970,160 @@ extension ReceiverViewController: PHPickerViewControllerDelegate {
                 UserDefaults.standard.set(png, forKey: Self.customVehicleIconKey)
             }
         }
+    }
+}
+
+/// 熊猫 1.22 风格的「声音设备」底部弹层：
+/// 当前声音路由、AVRoutePickerView 系统设备选择器、440Hz / 10 秒试听。
+final class PandaAudioRoutePanelController: UIViewController {
+    var onLog: ((String) -> Void)?
+    var onDismiss: (() -> Void)?
+
+    private let routeLabel = UILabel()
+    private let pickerCard = UIView()
+    private let routePicker: AVRoutePickerView = {
+        let picker = AVRoutePickerView()
+        picker.prioritizesVideoDevices = false
+        picker.tintColor = .secondaryLabel
+        picker.activeTintColor = .systemBlue
+        picker.translatesAutoresizingMaskIntoConstraints = false
+        return picker
+    }()
+    private let testButton = UIButton(type: .system)
+    private let tipLabel = UILabel()
+    private var routeObserver: NSObjectProtocol?
+    private var didNotifyDismiss = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = CWL("声音设备")
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: CWL("完成"), style: .done, target: self, action: #selector(doneTapped))
+        view.backgroundColor = .systemGroupedBackground
+
+        routeLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        routeLabel.textColor = .label
+        routeLabel.numberOfLines = 0
+        routeLabel.text = CWL("当前：") + PandaSoundRoute.summary()
+
+        pickerCard.backgroundColor = .secondarySystemGroupedBackground
+        pickerCard.layer.cornerRadius = 14
+        pickerCard.layer.cornerCurve = .continuous
+        pickerCard.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = UILabel()
+        titleLabel.text = CWL("选择声音输出")
+        titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
+        titleLabel.textColor = .label
+
+        let hintLabel = UILabel()
+        hintLabel.text = CWL("点右边的图标，选车机（GEELY_BT2）或其他设备")
+        hintLabel.font = .systemFont(ofSize: 13)
+        hintLabel.textColor = .secondaryLabel
+        hintLabel.numberOfLines = 0
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, hintLabel])
+        textStack.axis = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 4
+
+        let cardStack = UIStackView(arrangedSubviews: [textStack, routePicker])
+        cardStack.axis = .horizontal
+        cardStack.alignment = .center
+        cardStack.spacing = 12
+        cardStack.translatesAutoresizingMaskIntoConstraints = false
+        pickerCard.addSubview(cardStack)
+        NSLayoutConstraint.activate([
+            cardStack.leadingAnchor.constraint(equalTo: pickerCard.leadingAnchor, constant: 16),
+            cardStack.trailingAnchor.constraint(equalTo: pickerCard.trailingAnchor, constant: -12),
+            cardStack.topAnchor.constraint(equalTo: pickerCard.topAnchor, constant: 14),
+            cardStack.bottomAnchor.constraint(equalTo: pickerCard.bottomAnchor, constant: -14),
+            routePicker.widthAnchor.constraint(equalToConstant: 52),
+            routePicker.heightAnchor.constraint(equalToConstant: 44),
+            pickerCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 86)
+        ])
+
+        var config = UIButton.Configuration.plain()
+        config.title = CWL("声音测试（440Hz / 10 秒）")
+        config.image = UIImage(systemName: "waveform")
+        config.imagePadding = 8
+        config.baseForegroundColor = .systemPink
+        config.background.backgroundColor = UIColor.systemPink.withAlphaComponent(0.14)
+        config.background.cornerRadius = 12
+        testButton.configuration = config
+        testButton.addTarget(self, action: #selector(testTapped), for: .touchUpInside)
+        testButton.heightAnchor.constraint(equalToConstant: 52).isActive = true
+
+        tipLabel.text = CWL("系统不允许 App 自己搜蓝牙、配对，所以这里列出的是系统已经配好的设备。第一次用车机，去系统设置 → 蓝牙里配对一次（选 GEELY_BT2），之后在这里点一下就能切换。")
+        tipLabel.font = .preferredFont(forTextStyle: .footnote)
+        tipLabel.textColor = .secondaryLabel
+        tipLabel.numberOfLines = 0
+
+        let stack = UIStackView(arrangedSubviews: [routeLabel, pickerCard, testButton, tipLabel])
+        stack.axis = .vertical
+        stack.spacing = 14
+        stack.setCustomSpacing(20, after: pickerCard)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16)
+        ])
+
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.refreshRoute()
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isBeingDismissed || navigationController?.isBeingDismissed == true {
+            PandaAudioTone.shared.stop()
+        }
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard !didNotifyDismiss, isBeingDismissed || navigationController?.isBeingDismissed == true else { return }
+        didNotifyDismiss = true
+        onDismiss?()
+    }
+
+    deinit {
+        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+    }
+
+    private func refreshRoute() {
+        routeLabel.text = CWL("当前：") + PandaSoundRoute.summary()
+    }
+
+    private func setTestButtonPlaying(_ playing: Bool) {
+        var config = testButton.configuration ?? .plain()
+        config.title = playing ? CWL("正在播放 440Hz…（10 秒）") : CWL("声音测试（440Hz / 10 秒）")
+        config.image = UIImage(systemName: "waveform")
+        testButton.configuration = config
+    }
+
+    @objc private func testTapped() {
+        if PandaAudioTone.shared.isPlaying {
+            PandaAudioTone.shared.stop()
+            setTestButtonPlaying(false)
+            return
+        }
+        setTestButtonPlaying(true)
+        PandaAudioTone.shared.onLog = { [weak self] message in self?.onLog?(message) }
+        PandaAudioTone.shared.play { [weak self] in
+            self?.setTestButtonPlaying(false)
+            self?.refreshRoute()
+        }
+    }
+
+    @objc private func doneTapped() {
+        PandaAudioTone.shared.stop()
+        dismiss(animated: true)
     }
 }
